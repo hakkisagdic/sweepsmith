@@ -1,0 +1,239 @@
+"""Tests for TOML rule parsing/validation and machine/repo configuration."""
+
+from pathlib import Path
+import sys
+import unittest
+
+try:
+    import helpers
+except ImportError:  # pragma: no cover
+    from tests import helpers
+
+from sweepsmith.config import (
+    load_machine_config,
+    load_repo_config,
+    matches_repo_glob,
+)
+from sweepsmith.model import ActionKind, Cls
+from sweepsmith.rules import load_default_rules, load_rules_text
+
+
+class TestRules(helpers.SandboxTestCase):
+    def test_default_rules_load_cleanly_and_cover_ecosystems(self) -> None:
+        res = load_default_rules()
+        self.assertEqual(res.errors, (), f"unexpected errors: {res.errors}")
+        by_id = {r.id: r for r in res.rules}
+        expected_ids = {
+            "node-deps",
+            "python-venv",
+            "python-pycache",
+            "rust-target",
+            "gradle-cache",
+            "project-build-dist",
+            "xcode-derived-data",
+            "uv-cache",
+            "pnpm-store",
+            "npm-cache",
+            "pip-cache",
+            "homebrew-cache",
+            "hf-cache",
+            "claude-worktrees",
+            "agent-scratchpad",
+            "log-dirs",
+            "log-files",
+        }
+        self.assertTrue(expected_ids.issubset(by_id.keys()))
+
+        node = by_id["node-deps"]
+        self.assertEqual(node.provider, "fs")
+        self.assertEqual(node.cls, Cls.REGENERABLE)
+        self.assertEqual(node.min_age_days, 7)
+        self.assertEqual(node.min_size_mb, 50)
+        self.assertEqual(node.action.kind, ActionKind.RMTREE)
+        self.assertEqual(node.find.beside, ("package.json",))
+        self.assertEqual(node.rebuild, "npm ci")
+
+        uv = by_id["uv-cache"]
+        self.assertEqual(uv.action.kind, ActionKind.COMMAND)
+        self.assertEqual(uv.action.argv, ("uv", "cache", "prune"))
+
+    def test_valid_rule_with_all_fields(self) -> None:
+        toml_text = """
+[[rule]]
+id = "custom-deps"
+provider = "fs"
+find = { name = "vendor", type = "dir", beside = ["go.mod"], kind = "deps" }
+class = "regenerable"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+min_age_days = 14
+min_size_mb = 25.5
+action = "delete"
+rebuild = "go mod vendor"
+"""
+        res = load_rules_text(toml_text)
+        self.assertEqual(res.errors, ())
+        self.assertEqual(len(res.rules), 1)
+        r = res.rules[0]
+        self.assertEqual(r.id, "custom-deps")
+        self.assertEqual(r.find.names, ("vendor",))
+        self.assertEqual(r.find.beside, ("go.mod",))
+        self.assertEqual(r.find.kind, "deps")
+        self.assertEqual(r.min_age_days, 14.0)
+        self.assertEqual(r.min_size_mb, 25.5)
+        self.assertEqual(r.action.kind, ActionKind.RMTREE)
+
+    def test_unknown_field_rejects_rule_only(self) -> None:
+        toml_text = """
+[[rule]]
+id = "bad-extra"
+provider = "fs"
+find = { name = "node_modules" }
+class = "regenerable"
+action = "delete"
+mystery = true
+
+[[rule]]
+id = "good-one"
+provider = "fs"
+find = { name = "__pycache__" }
+class = "regenerable"
+action = "delete"
+"""
+        res = load_rules_text(toml_text)
+        self.assertEqual(len(res.rules), 1)
+        self.assertEqual(res.rules[0].id, "good-one")
+        self.assertEqual(len(res.errors), 1)
+        self.assertIn("bad-extra", res.errors[0])
+        self.assertIn("mystery", res.errors[0])
+
+    def test_unknown_find_field_rejects_rule(self) -> None:
+        toml_text = """
+[[rule]]
+id = "bad-find"
+provider = "fs"
+find = { name = "dist", bogus = "x" }
+class = "regenerable"
+action = "delete"
+"""
+        res = load_rules_text(toml_text)
+        self.assertEqual(res.rules, ())
+        self.assertEqual(len(res.errors), 1)
+        self.assertIn("bogus", res.errors[0])
+
+    def test_wrong_types_and_bool_rejected(self) -> None:
+        cases = [
+            ("bool-age", 'min_age_days = true\nmin_size_mb = 1\naction = "delete"'),
+            ("bool-size", 'min_age_days = 1\nmin_size_mb = false\naction = "delete"'),
+            ("neg-age", 'min_age_days = -1\naction = "delete"'),
+            ("bad-cls", 'class = "bogus"\naction = "delete"'),
+            ("bad-provider", 'provider = "cloud"\naction = "delete"'),
+            ("bad-prove", 'prove = ["always_ok"]\naction = "delete"'),
+            ("bad-action", 'action = "destroy"'),
+            ("empty-cmd", 'action = []'),
+        ]
+        for rule_id, extra in cases:
+            if "class =" not in extra:
+                extra = 'class = "regenerable"\n' + extra
+            if "provider =" not in extra:
+                extra = 'provider = "fs"\n' + extra
+            toml_text = f"""
+[[rule]]
+id = "{rule_id}"
+find = {{ name = "cache" }}
+{extra}
+"""
+            res = load_rules_text(toml_text)
+            self.assertEqual(res.rules, (), f"expected rejection for {rule_id}")
+            self.assertEqual(len(res.errors), 1, f"expected error message for {rule_id}")
+            self.assertIn(rule_id, res.errors[0])
+
+    def test_duplicate_rule_id_rejected(self) -> None:
+        toml_text = """
+[[rule]]
+id = "dup"
+provider = "fs"
+find = { name = "a" }
+class = "regenerable"
+action = "delete"
+
+[[rule]]
+id = "dup"
+provider = "fs"
+find = { name = "b" }
+class = "regenerable"
+action = "delete"
+"""
+        res = load_rules_text(toml_text)
+        self.assertEqual(len(res.rules), 1)
+        self.assertEqual(len(res.errors), 1)
+        self.assertIn("dup", res.errors[0])
+
+
+class TestConfig(helpers.SandboxTestCase):
+    def test_machine_config_loads_and_expands_against_custom_home(self) -> None:
+        machine_file = self.config_dir / "machine.toml"
+        machine_file.write_text(
+            """
+roots = ["~/work", "/tmp/scratch"]
+protected = ["~/secrets"]
+alarm_gb = 45
+notify_cmd = ["echo", "alert"]
+ledger_mirror = "~/actions.md"
+
+[temp_prefixes]
+"acme-*" = "worker-a"
+"tmp-bot-" = "worker-b"
+""",
+            encoding="utf-8",
+        )
+        warnings: list[str] = []
+        cfg = load_machine_config(machine_file, home=self.home, warnings=warnings)
+        self.assertEqual(warnings, [])
+        self.assertEqual(cfg.roots, (self.home / "work", Path("/tmp/scratch")))
+        self.assertEqual(cfg.protected, (self.home / "secrets",))
+        self.assertEqual(cfg.temp_prefixes, {"acme-*": "worker-a", "tmp-bot-": "worker-b"})
+        self.assertEqual(cfg.alarm_gb, 45.0)
+        self.assertEqual(cfg.notify_cmd, ("echo", "alert"))
+        self.assertEqual(cfg.ledger_mirror, self.home / "actions.md")
+
+    def test_repo_config_rejects_outside_paths_as_a_whole(self) -> None:
+        repo = self.work_dir / "proj"
+        repo.mkdir(parents=True)
+        for bad_line in (
+            'keep = ["data/**", "/etc/passwd"]',
+            'keep = ["../sibling/**"]',
+            'keep = ["~/home-data/**"]',
+            'outputs = ["../../escape"]',
+            'tmp_prefix = "../bad-"',
+        ):
+            cfg_path = repo / ".sweepsmith.toml"
+            cfg_path.write_text(f'{bad_line}\nowner = "alice"\n', encoding="utf-8")
+            warnings: list[str] = []
+            cfg = load_repo_config(cfg_path, repo_root=repo, warnings=warnings)
+            self.assertIsNone(cfg, f"expected whole file ignored for {bad_line}")
+            self.assertEqual(len(warnings), 1)
+
+    def test_repo_config_glob_matching(self) -> None:
+        self.assertTrue(matches_repo_glob("data/models/weights.bin", "data/models/**"))
+        self.assertTrue(matches_repo_glob("data/models", "data/models/**"))
+        self.assertFalse(matches_repo_glob("data/models_other/x", "data/models/**"))
+        self.assertTrue(matches_repo_glob("node_modules", "node_modules"))
+        self.assertTrue(matches_repo_glob("packages/a/node_modules", "**/node_modules"))
+        self.assertTrue(matches_repo_glob(".cache/model.bin", ".cache/**"))
+        self.assertFalse(matches_repo_glob("cache/model.bin", ".cache/**"))
+
+    def test_repo_config_preserves_leading_dot_in_keep_globs(self) -> None:
+        repo = self.work_dir / "dotrepo"
+        repo.mkdir(parents=True)
+        cfg_path = repo / ".sweepsmith.toml"
+        cfg_path.write_text('keep = ["./.hidden/**", ".venv"]\n', encoding="utf-8")
+        warnings: list[str] = []
+        cfg = load_repo_config(cfg_path, repo_root=repo, warnings=warnings)
+        self.assertIsNotNone(cfg)
+        assert cfg is not None
+        self.assertEqual(cfg.keep, (".hidden/**", ".venv"))
+        self.assertEqual(warnings, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
