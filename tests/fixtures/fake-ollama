@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Fake read-only ollama CLI fixture for sweepsmith tests."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+
+
+def _log_argv(argv: list[str]) -> None:
+    log_path = os.environ.get("FAKE_OLLAMA_LOG", "").strip()
+    if not log_path:
+        return
+    with open(log_path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(argv) + "\n")
+
+
+def main() -> int:
+    argv = sys.argv[1:]
+    _log_argv(argv)
+
+    sleep_raw = os.environ.get("FAKE_OLLAMA_SLEEP", "").strip()
+    if sleep_raw:
+        time.sleep(float(sleep_raw))
+
+    if argv != ["list"]:
+        sys.stderr.write(f"fake-ollama refused command: {argv!r}\n")
+        return 99
+
+    exit_raw = os.environ.get("FAKE_OLLAMA_EXIT", "0").strip()
+    exit_code = int(exit_raw) if exit_raw else 0
+    if exit_code != 0:
+        err = os.environ.get(
+            "FAKE_OLLAMA_STDERR",
+            "Error: could not connect to ollama app, is it running?",
+        )
+        sys.stderr.write(err + "\n")
+        return exit_code
+
+    if "FAKE_OLLAMA_RAW_STDOUT" in os.environ:
+        sys.stdout.write(os.environ["FAKE_OLLAMA_RAW_STDOUT"])
+        return 0
+
+    state_path = os.environ.get("FAKE_OLLAMA_STATE", "").strip()
+    models = []
+    if state_path and os.path.exists(state_path):
+        with open(state_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict) and isinstance(data.get("models"), list):
+            models = data["models"]
+
+    sys.stdout.write("NAME                        ID              SIZE      MODIFIED\n")
+    for m in models:
+        name = str(m.get("name", ""))
+        mid = str(m.get("id", "abc123def456"))
+        size = str(m.get("size", "4.7 GB"))
+        modified = str(m.get("modified", "3 weeks ago"))
+        sys.stdout.write(f"{name:<26}  {mid:<14}  {size:<8}  {modified}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
