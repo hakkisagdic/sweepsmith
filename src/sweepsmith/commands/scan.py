@@ -1,0 +1,144 @@
+"""Read-only `sweepsmith scan` subcommand."""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import os
+from pathlib import Path
+import sys
+import time
+
+from sweepsmith.config import load_machine_config
+from sweepsmith.engine import scan_all
+from sweepsmith.inuse import InUseChecker
+from sweepsmith.model import ScanContext
+from sweepsmith.report import build_report, format_json, format_text
+from sweepsmith.rules import load_default_rules, load_rules_file
+from sweepsmith.run import Runner
+
+
+COMMAND_NAME = "scan"
+COMMAND_HELP = "Scan roots read-only and print a text or JSON report."
+
+
+def _resolve_home(cli_home: str | None) -> Path:
+    if cli_home:
+        return Path(cli_home)
+    env_home = os.environ.get("SWEEPSMITH_HOME")
+    if env_home:
+        return Path(env_home)
+    return Path.home()
+
+
+def _resolve_state_dir(cli_state_dir: str | None, home: Path) -> Path:
+    if cli_state_dir:
+        return Path(cli_state_dir)
+    env_state = os.environ.get("SWEEPSMITH_STATE_DIR")
+    if env_state:
+        return Path(env_state)
+    return home / ".local" / "state" / "sweepsmith"
+
+
+def run_scan(args: argparse.Namespace) -> int:
+    """Execute the scan subcommand and write text or JSON output to stdout."""
+    home = _resolve_home(args.home)
+    state_dir = _resolve_state_dir(args.state_dir, home)
+    warnings: list[str] = []
+
+    machine_path = Path(args.machine) if args.machine else None
+    machine = load_machine_config(
+        machine_path,
+        home=home,
+        warnings=warnings,
+        warn_missing=bool(args.machine),
+    )
+
+    if args.rules:
+        loaded_rules = load_rules_file(Path(args.rules))
+    else:
+        loaded_rules = load_default_rules()
+    warnings.extend(loaded_rules.errors)
+
+    if args.roots:
+        roots = tuple(Path(r) for r in args.roots)
+    elif machine.roots:
+        roots = machine.roots
+    else:
+        roots = (Path.cwd(),)
+
+    runner = Runner()
+    inuse = InUseChecker(runner)
+    now = time.time()
+    ctx = ScanContext(
+        roots=roots,
+        rules=loaded_rules.rules,
+        machine=machine,
+        runner=runner,
+        inuse=inuse,
+        now=now,
+        home=home,
+        state_dir=state_dir,
+        env=dict(os.environ),
+        warnings=warnings,
+    )
+
+    items = scan_all(ctx)
+    report = build_report(items, roots=ctx.roots, warnings=ctx.warnings)
+    json_output = format_json(report)
+
+    if args.save:
+        scans_dir = state_dir / "scans"
+        scans_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        snapshot_path = scans_dir / f"scan-{stamp}.json"
+        snapshot_path.write_text(json_output, encoding="utf-8")
+
+    output = json_output if args.json else format_text(report)
+    sys.stdout.write(output)
+    return 0
+
+
+def register(parser: argparse.ArgumentParser) -> None:
+    """Register CLI flags for `sweepsmith scan`."""
+    parser.add_argument(
+        "--root",
+        action="append",
+        dest="roots",
+        metavar="PATH",
+        help="Root directory to scan (repeatable; defaults to machine.toml roots or cwd).",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit JSON report to stdout instead of human-readable text.",
+    )
+    parser.add_argument(
+        "--machine",
+        metavar="FILE",
+        help="Path to machine.toml (overrides ~/.config/sweepsmith/machine.toml).",
+    )
+    parser.add_argument(
+        "--save",
+        action="store_true",
+        help="Save JSON snapshot under <state-dir>/scans/.",
+    )
+    parser.add_argument(
+        "--state-dir",
+        metavar="DIR",
+        help="Override state directory for --save snapshots.",
+    )
+    parser.add_argument(
+        "--rules",
+        metavar="FILE",
+        help="Override rules TOML file instead of bundled default rules.",
+    )
+    parser.add_argument(
+        "--home",
+        metavar="DIR",
+        help="Override home directory used for built-in protection and defaults.",
+    )
+    parser.set_defaults(func=run_scan)
+
+
+__all__ = ["COMMAND_HELP", "COMMAND_NAME", "register", "run_scan"]

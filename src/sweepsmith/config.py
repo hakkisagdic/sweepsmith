@@ -1,0 +1,396 @@
+"""Machine-level and per-repository configuration loaders."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from functools import lru_cache
+import math
+import os
+from pathlib import Path, PurePosixPath
+import re
+import tomllib
+from typing import Any
+
+
+ALLOWED_MACHINE_KEYS = frozenset(
+    {
+        "roots",
+        "protected",
+        "temp_prefixes",
+        "sessions",
+        "alarm_gb",
+        "notify_cmd",
+        "ledger_mirror",
+    }
+)
+ALLOWED_REPO_KEYS = frozenset({"keep", "outputs", "tmp_prefix", "owner"})
+
+
+@dataclass(frozen=True)
+class MachineConfig:
+    """Per-machine configuration loaded from ~/.config/sweepsmith/machine.toml."""
+
+    roots: tuple[Path, ...] = ()
+    protected: tuple[Path, ...] = ()
+    temp_prefixes: dict[str, str] = field(default_factory=dict)
+    sessions: tuple[str, ...] = ()
+    alarm_gb: float = 60.0
+    notify_cmd: tuple[str, ...] = ()
+    ledger_mirror: Path | None = None
+
+
+@dataclass(frozen=True)
+class RepoConfig:
+    """Repository-local configuration loaded from .sweepsmith.toml."""
+
+    repo_root: Path
+    keep: tuple[str, ...] = ()
+    outputs: tuple[str, ...] = ()
+    tmp_prefix: str | None = None
+    tmp_prefixes: tuple[str, ...] = ()
+    owner: str | None = None
+
+
+def default_machine_config_path(home: Path | None = None) -> Path:
+    """Return default path to machine.toml relative to home."""
+    base = home if home is not None else Path.home()
+    return base / ".config" / "sweepsmith" / "machine.toml"
+
+
+def _expand_user_path(raw: str, home: Path) -> Path:
+    if raw == "~":
+        return Path(os.path.normpath(str(home)))
+    if raw.startswith("~/"):
+        return Path(os.path.normpath(str(home / raw[2:])))
+    return Path(os.path.normpath(raw))
+
+
+def _record_warning(warnings: list[str] | None, message: str) -> None:
+    if warnings is not None:
+        warnings.append(message)
+
+
+def load_machine_config(
+    path: Path | None = None,
+    *,
+    home: Path | None = None,
+    warnings: list[str] | None = None,
+    warn_missing: bool = False,
+) -> MachineConfig:
+    """Load and validate machine.toml; falls back safely on errors."""
+    base_home = home if home is not None else Path.home()
+    cfg_path = path if path is not None else default_machine_config_path(base_home)
+
+    if not cfg_path.exists():
+        if warn_missing:
+            _record_warning(warnings, f"machine config not found: {cfg_path}")
+        return MachineConfig()
+
+    try:
+        raw_text = cfg_path.read_text(encoding="utf-8")
+        data = tomllib.loads(raw_text)
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        _record_warning(warnings, f"failed to load machine config {cfg_path}: {exc}")
+        return MachineConfig()
+
+    if not isinstance(data, dict):
+        _record_warning(warnings, f"machine config {cfg_path} must be a TOML table")
+        return MachineConfig()
+
+    unknown = sorted(set(data.keys()) - ALLOWED_MACHINE_KEYS)
+    if unknown:
+        _record_warning(
+            warnings,
+            f"machine config {cfg_path}: ignoring unknown key(s): {', '.join(unknown)}",
+        )
+
+    roots = _parse_path_list(
+        data.get("roots"), base_home=base_home, field_name="roots", cfg_path=cfg_path, warnings=warnings
+    )
+    protected = _parse_path_list(
+        data.get("protected"),
+        base_home=base_home,
+        field_name="protected",
+        cfg_path=cfg_path,
+        warnings=warnings,
+    )
+
+    temp_prefixes: dict[str, str] = {}
+    raw_prefixes = data.get("temp_prefixes", {})
+    if isinstance(raw_prefixes, dict):
+        for pat, owner in raw_prefixes.items():
+            if isinstance(pat, str) and pat and isinstance(owner, str) and owner:
+                temp_prefixes[pat] = owner
+            else:
+                _record_warning(
+                    warnings,
+                    f"machine config {cfg_path}: invalid temp_prefixes entry {pat!r}",
+                )
+    elif "temp_prefixes" in data:
+        _record_warning(warnings, f"machine config {cfg_path}: temp_prefixes must be a table")
+
+    sessions: tuple[str, ...] = ()
+    if "sessions" in data:
+        raw_sessions = data["sessions"]
+        if isinstance(raw_sessions, list) and all(isinstance(s, str) and s for s in raw_sessions):
+            sessions = tuple(raw_sessions)
+        else:
+            _record_warning(warnings, f"machine config {cfg_path}: sessions must be a list of strings")
+
+    alarm_gb = 60.0
+    if "alarm_gb" in data:
+        raw_alarm = data["alarm_gb"]
+        if (
+            not isinstance(raw_alarm, bool)
+            and isinstance(raw_alarm, (int, float))
+            and math.isfinite(float(raw_alarm))
+            and float(raw_alarm) > 0
+        ):
+            alarm_gb = float(raw_alarm)
+        else:
+            _record_warning(warnings, f"machine config {cfg_path}: invalid alarm_gb, using 60.0")
+
+    notify_cmd: tuple[str, ...] = ()
+    if "notify_cmd" in data:
+        raw_cmd = data["notify_cmd"]
+        if isinstance(raw_cmd, str) and raw_cmd.strip():
+            notify_cmd = (raw_cmd.strip(),)
+        elif isinstance(raw_cmd, list) and raw_cmd and all(isinstance(c, str) and c for c in raw_cmd):
+            notify_cmd = tuple(raw_cmd)
+        else:
+            _record_warning(warnings, f"machine config {cfg_path}: invalid notify_cmd")
+
+    ledger_mirror: Path | None = None
+    if "ledger_mirror" in data:
+        raw_mirror = data["ledger_mirror"]
+        if isinstance(raw_mirror, str) and raw_mirror.strip():
+            ledger_mirror = _expand_user_path(raw_mirror.strip(), base_home)
+        else:
+            _record_warning(warnings, f"machine config {cfg_path}: invalid ledger_mirror")
+
+    return MachineConfig(
+        roots=roots,
+        protected=protected,
+        temp_prefixes=temp_prefixes,
+        sessions=sessions,
+        alarm_gb=alarm_gb,
+        notify_cmd=notify_cmd,
+        ledger_mirror=ledger_mirror,
+    )
+
+
+def _parse_path_list(
+    raw: Any,
+    *,
+    base_home: Path,
+    field_name: str,
+    cfg_path: Path,
+    warnings: list[str] | None,
+) -> tuple[Path, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+        _record_warning(warnings, f"machine config {cfg_path}: {field_name} must be a list of strings")
+        return ()
+    parsed: list[Path] = []
+    for item in raw:
+        stripped = item.strip()
+        if not stripped:
+            _record_warning(warnings, f"machine config {cfg_path}: empty entry in {field_name}")
+            continue
+        parsed.append(_expand_user_path(stripped, base_home))
+    return tuple(parsed)
+
+
+def _is_unsafe_repo_pattern(raw: str) -> bool:
+    if not raw or raw != raw.strip() and not raw.strip():
+        return True
+    s = raw.strip()
+    if s.startswith("/") or s.startswith("\\") or s.startswith("~"):
+        return True
+    if len(s) >= 2 and s[1] == ":" and s[0].isalpha():
+        return True
+    normalized = s.replace("\\", "/")
+    parts = PurePosixPath(normalized).parts
+    if ".." in parts:
+        return True
+    return False
+
+
+def _strip_leading_dot_slash(raw: str) -> str:
+    s = raw.strip().replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    return s
+
+
+def _validate_rel_glob_list(
+    raw: Any, *, field_name: str, cfg_path: Path
+) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+        raise ValueError(f"{cfg_path}: '{field_name}' must be a list of relative strings")
+    cleaned: list[str] = []
+    for item in raw:
+        if _is_unsafe_repo_pattern(item):
+            raise ValueError(
+                f"{cfg_path}: unsafe or external path {item!r} in '{field_name}'; ignoring entire file"
+            )
+        normalized = _strip_leading_dot_slash(item)
+        if not normalized or normalized == ".":
+            raise ValueError(
+                f"{cfg_path}: empty or '.' path {item!r} in '{field_name}'; ignoring entire file"
+            )
+        cleaned.append(normalized)
+    return tuple(cleaned)
+
+
+def load_repo_config(
+    path: Path,
+    *,
+    repo_root: Path | None = None,
+    warnings: list[str] | None = None,
+) -> RepoConfig | None:
+    """Load .sweepsmith.toml; ignores the whole file with a warning on any invalid/escaping entry."""
+    root = repo_root if repo_root is not None else path.parent
+
+    if path.is_symlink():
+        _record_warning(warnings, f"ignoring symlinked repo config: {path}")
+        return None
+    if not path.exists():
+        return None
+
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        _record_warning(warnings, f"ignoring unreadable/invalid repo config {path}: {exc}")
+        return None
+
+    if not isinstance(data, dict):
+        _record_warning(warnings, f"ignoring repo config {path}: root must be a table")
+        return None
+
+    unknown = sorted(set(data.keys()) - ALLOWED_REPO_KEYS)
+    if unknown:
+        _record_warning(
+            warnings,
+            f"ignoring repo config {path}: unknown key(s): {', '.join(unknown)}",
+        )
+        return None
+
+    try:
+        keep = _validate_rel_glob_list(data.get("keep"), field_name="keep", cfg_path=path)
+        outputs = _validate_rel_glob_list(data.get("outputs"), field_name="outputs", cfg_path=path)
+    except ValueError as exc:
+        _record_warning(warnings, str(exc))
+        return None
+
+    tmp_prefix: str | None = None
+    tmp_prefixes: tuple[str, ...] = ()
+    if "tmp_prefix" in data:
+        raw_tp = data["tmp_prefix"]
+        if isinstance(raw_tp, str):
+            tp_items = [raw_tp]
+            tmp_prefix = raw_tp
+        elif isinstance(raw_tp, list) and all(isinstance(v, str) for v in raw_tp):
+            tp_items = raw_tp
+            tmp_prefix = raw_tp[0] if raw_tp else None
+        else:
+            _record_warning(warnings, f"ignoring repo config {path}: invalid 'tmp_prefix'")
+            return None
+
+        for tp in tp_items:
+            if not tp or _is_unsafe_repo_pattern(tp) or "/" in tp or "\\" in tp:
+                _record_warning(
+                    warnings,
+                    f"ignoring repo config {path}: unsafe tmp_prefix {tp!r}",
+                )
+                return None
+        tmp_prefixes = tuple(tp_items)
+
+    owner: str | None = None
+    if "owner" in data:
+        raw_owner = data["owner"]
+        if not isinstance(raw_owner, str) or not raw_owner.strip():
+            _record_warning(warnings, f"ignoring repo config {path}: 'owner' must be a non-empty string")
+            return None
+        owner = raw_owner.strip()
+
+    return RepoConfig(
+        repo_root=root,
+        keep=keep,
+        outputs=outputs,
+        tmp_prefix=tmp_prefix,
+        tmp_prefixes=tmp_prefixes,
+        owner=owner,
+    )
+
+
+def _segment_to_regex(segment: str) -> str:
+    parts: list[str] = []
+    for ch in segment:
+        if ch == "*":
+            parts.append(r"[^/]*")
+        elif ch == "?":
+            parts.append(r"[^/]")
+        else:
+            parts.append(re.escape(ch))
+    return "".join(parts)
+
+
+@lru_cache(maxsize=512)
+def _compile_glob_pattern(pattern: str) -> re.Pattern[str]:
+    norm_pat = pattern.replace("\\", "/").strip("/")
+    if not norm_pat:
+        return re.compile(r"^$")
+    segments = [seg for seg in norm_pat.split("/") if seg]
+    regex_parts: list[str] = ["^"]
+    idx = 0
+    while idx < len(segments):
+        seg = segments[idx]
+        if seg == "**":
+            if idx == len(segments) - 1:
+                if idx == 0:
+                    regex_parts.append(r".*")
+                else:
+                    regex_parts.append(r"(?:/.*)?")
+            else:
+                regex_parts.append(r"(?:.+/)?")
+        else:
+            if idx > 0 and segments[idx - 1] != "**":
+                regex_parts.append("/")
+            regex_parts.append(_segment_to_regex(seg))
+        idx += 1
+    regex_parts.append("$")
+    return re.compile("".join(regex_parts))
+
+
+def matches_repo_glob(rel_posix: str, pattern: str) -> bool:
+    """Match a repository-relative POSIX path against a repo config glob pattern."""
+    norm_rel = rel_posix.replace("\\", "/").strip("/")
+    norm_pat = pattern.replace("\\", "/").strip("/")
+    if not norm_pat:
+        return False
+    compiled = _compile_glob_pattern(norm_pat)
+    if compiled.match(norm_rel):
+        return True
+    # Also match if any ancestor directory of rel_posix matches the glob directly.
+    parts = norm_rel.split("/") if norm_rel else []
+    for end in range(1, len(parts)):
+        ancestor = "/".join(parts[:end])
+        if compiled.match(ancestor):
+            return True
+    return False
+
+
+__all__ = [
+    "ALLOWED_MACHINE_KEYS",
+    "ALLOWED_REPO_KEYS",
+    "MachineConfig",
+    "RepoConfig",
+    "default_machine_config_path",
+    "load_machine_config",
+    "load_repo_config",
+    "matches_repo_glob",
+]

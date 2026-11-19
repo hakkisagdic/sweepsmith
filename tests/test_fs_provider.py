@@ -1,0 +1,359 @@
+"""Tests for the filesystem provider, .sweepsmith.toml rules, unsure handling, and reports."""
+
+import json
+import os
+from pathlib import Path
+import unittest
+
+try:
+    import helpers
+except ImportError:  # pragma: no cover
+    from tests import helpers
+
+from sweepsmith.config import MachineConfig
+from sweepsmith.engine import scan_all
+from sweepsmith.inuse import InUseChecker
+from sweepsmith.model import Cls, ScanContext, Verdict
+from sweepsmith.providers.fs import FsProvider
+from sweepsmith.report import build_report, format_json, format_text
+from sweepsmith.rules import load_default_rules, load_rules_text
+from sweepsmith.run import Runner
+
+
+MiB = 1024 * 1024
+
+
+class TestFsProviderAndReport(helpers.SandboxTestCase):
+    def _scan_with_context(
+        self,
+        *,
+        roots,
+        machine=None,
+        rules=None,
+        env=None,
+        timeout=2.0,
+    ):
+        run_env = self.env if env is None else env
+        runner = Runner(timeout=timeout, env=run_env)
+        inuse = InUseChecker(runner)
+        if rules is None:
+            loaded = load_default_rules()
+            self.assertEqual(loaded.errors, ())
+            active_rules = loaded.rules
+        else:
+            active_rules = tuple(rules)
+        warnings: list[str] = []
+        ctx = ScanContext(
+            roots=tuple(roots),
+            rules=active_rules,
+            machine=machine or MachineConfig(),
+            runner=runner,
+            inuse=inuse,
+            now=self.now,
+            home=self.home,
+            state_dir=self.state_dir,
+            env=run_env,
+            warnings=warnings,
+        )
+        items = scan_all(ctx, providers=[FsProvider()])
+        report = build_report(items, roots=ctx.roots, warnings=ctx.warnings)
+        return items, report
+
+    def test_k2_fixture_tree_classification(self) -> None:
+        scan_root = self.work_dir / "scan-root"
+        scan_root.mkdir()
+        outside_dir = self.tmp / "outside-secret"
+        outside_dir.mkdir()
+        self.write_sized_file(outside_dir / "keep-me.txt", 1024, age_days=30)
+
+        # 1. Node project: old (10d) & large (51 MiB) -> candidate, regenerable
+        node_old_large = scan_root / "node-old-large"
+        self.write_sized_file(node_old_large / "package.json", 32, age_days=10)
+        self.write_sized_file(
+            node_old_large / "node_modules" / "pkg" / "bundle.bin",
+            51 * MiB,
+            age_days=10,
+        )
+        self.set_tree_age(node_old_large, 10)
+
+        # 2. Node project: recent (2d) & large -> keep
+        node_recent = scan_root / "node-recent"
+        self.write_sized_file(node_recent / "package.json", 32, age_days=2)
+        self.write_sized_file(
+            node_recent / "node_modules" / "pkg" / "bundle.bin",
+            51 * MiB,
+            age_days=2,
+        )
+        self.set_tree_age(node_recent, 2)
+
+        # 3. Node project: old (10d) & small (1 MiB) -> keep
+        node_small = scan_root / "node-small"
+        self.write_sized_file(node_small / "package.json", 32, age_days=10)
+        self.write_sized_file(
+            node_small / "node_modules" / "pkg" / "small.bin",
+            1 * MiB,
+            age_days=10,
+        )
+        self.set_tree_age(node_small, 10)
+
+        # 4. Rust project: old target/ beside Cargo.toml -> candidate
+        rust_proj = scan_root / "rust-proj"
+        self.write_sized_file(rust_proj / "Cargo.toml", 40, age_days=10)
+        self.write_sized_file(
+            rust_proj / "target" / "debug" / "app.rlib", 4096, age_days=10
+        )
+        self.set_tree_age(rust_proj, 10)
+
+        # 5. Python project: old .venv beside pyproject.toml -> candidate
+        py_proj = scan_root / "py-proj"
+        self.write_sized_file(py_proj / "pyproject.toml", 40, age_days=10)
+        self.write_sized_file(
+            py_proj / ".venv" / "lib" / "mod.py", 2048, age_days=10
+        )
+        self.set_tree_age(py_proj, 10)
+
+        # 6. Orphan node_modules without package.json -> keep
+        orphan = scan_root / "orphan-node"
+        self.write_sized_file(
+            orphan / "node_modules" / "pkg" / "bundle.bin", 51 * MiB, age_days=15
+        )
+        self.set_tree_age(orphan, 15)
+
+        # 7. Stale temp folder with configured prefix & owner -> candidate, owner shown
+        stale_tmp = scan_root / "acme-run-old"
+        self.write_sized_file(stale_tmp / "out.txt", 4096, age_days=3)
+        self.set_tree_age(stale_tmp, 3)
+
+        # 8. Fresh temp folder with configured prefix -> keep
+        fresh_tmp = scan_root / "acme-run-fresh"
+        self.write_sized_file(fresh_tmp / "out.txt", 4096, age_days=0.1)
+        self.set_tree_age(fresh_tmp, 0.1)
+
+        # 9. Symlink pointing outside root -> never followed, keep
+        outside_link = scan_root / "escape-link"
+        outside_link.symlink_to(outside_dir)
+
+        machine = MachineConfig(temp_prefixes={"acme-*": "worker-a"})
+        items, report = self._scan_with_context(roots=(scan_root,), machine=machine)
+        by_path = {it.path: it for it in items}
+
+        it1 = by_path[str(node_old_large / "node_modules")]
+        self.assertEqual(it1.verdict, Verdict.CANDIDATE)
+        self.assertEqual(it1.cls, Cls.REGENERABLE)
+
+        it2 = by_path[str(node_recent / "node_modules")]
+        self.assertEqual(it2.verdict, Verdict.KEEP)
+
+        it3 = by_path[str(node_small / "node_modules")]
+        self.assertEqual(it3.verdict, Verdict.KEEP)
+
+        it4 = by_path[str(rust_proj / "target")]
+        self.assertEqual(it4.verdict, Verdict.CANDIDATE)
+        self.assertEqual(it4.cls, Cls.REGENERABLE)
+
+        it5 = by_path[str(py_proj / ".venv")]
+        self.assertEqual(it5.verdict, Verdict.CANDIDATE)
+        self.assertEqual(it5.cls, Cls.REGENERABLE)
+
+        it6 = by_path[str(orphan / "node_modules")]
+        self.assertEqual(it6.verdict, Verdict.KEEP)
+
+        it7 = by_path[str(stale_tmp)]
+        self.assertEqual(it7.verdict, Verdict.CANDIDATE)
+        self.assertEqual(it7.owner, "worker-a")
+
+        it8 = by_path[str(fresh_tmp)]
+        self.assertEqual(it8.verdict, Verdict.KEEP)
+        self.assertEqual(it8.owner, "worker-a")
+
+        it9 = by_path[str(outside_link)]
+        self.assertEqual(it9.verdict, Verdict.KEEP)
+        self.assertNotIn(str(outside_dir), by_path)
+        self.assertNotIn(str(outside_dir / "keep-me.txt"), by_path)
+
+        # Verify marker recency: old node_modules beside recent package.json stays keep
+        recent_marker_proj = scan_root / "node-recent-marker"
+        self.write_sized_file(
+            recent_marker_proj / "node_modules" / "pkg" / "bundle.bin",
+            51 * MiB,
+            age_days=20,
+        )
+        self.set_tree_age(recent_marker_proj, 20)
+        self.write_sized_file(recent_marker_proj / "package.json", 32, age_days=1)
+
+        items_marker, _ = self._scan_with_context(
+            roots=(recent_marker_proj,), machine=machine
+        )
+        self.assertEqual(len(items_marker), 1)
+        self.assertEqual(items_marker[0].verdict, Verdict.KEEP)
+
+        # K6: verify totals by category and class in both text and JSON
+        text_out = format_text(report)
+        self.assertIn("worker-a", text_out)
+        self.assertIn("Totals by category", text_out)
+        self.assertIn("Totals by class", text_out)
+        self.assertIn("deps/build", text_out)
+        self.assertIn("regenerable", text_out)
+
+        payload = json.loads(format_json(report))
+        self.assertEqual(payload["schema_version"], 1)
+        self.assertEqual(
+            payload["totals_by_category"]["deps/build"]["candidate_count"], 3
+        )
+        self.assertEqual(payload["totals_by_category"]["temp"]["candidate_count"], 1)
+        self.assertEqual(payload["totals_by_class"]["regenerable"]["candidate_count"], 4)
+
+    def test_k4_sweepsmith_toml_keep_and_reject_outside_paths(self) -> None:
+        root = self.work_dir / "repos"
+        repo_valid = root / "valid-repo"
+        self.write_sized_file(repo_valid / "package.json", 32, age_days=10)
+        self.write_sized_file(
+            repo_valid / "node_modules" / "pkg" / "big.bin", 51 * MiB, age_days=10
+        )
+        (repo_valid / ".sweepsmith.toml").write_text(
+            'keep = ["node_modules"]\nowner = "team-x"\n',
+            encoding="utf-8",
+        )
+        self.set_tree_age(repo_valid, 10)
+
+        repo_bad_abs = root / "bad-abs-repo"
+        self.write_sized_file(repo_bad_abs / "package.json", 32, age_days=10)
+        self.write_sized_file(
+            repo_bad_abs / "node_modules" / "pkg" / "big.bin", 51 * MiB, age_days=10
+        )
+        (repo_bad_abs / ".sweepsmith.toml").write_text(
+            'keep = ["node_modules", "/etc/passwd"]\n',
+            encoding="utf-8",
+        )
+        self.set_tree_age(repo_bad_abs, 10)
+
+        repo_bad_dotdot = root / "bad-dotdot-repo"
+        self.write_sized_file(repo_bad_dotdot / "package.json", 32, age_days=10)
+        self.write_sized_file(
+            repo_bad_dotdot / "node_modules" / "pkg" / "big.bin", 51 * MiB, age_days=10
+        )
+        (repo_bad_dotdot / ".sweepsmith.toml").write_text(
+            'keep = ["node_modules", "../other/**"]\n',
+            encoding="utf-8",
+        )
+        self.set_tree_age(repo_bad_dotdot, 10)
+
+        items, report = self._scan_with_context(roots=(root,))
+        by_path = {it.path: it for it in items}
+
+        self.assertEqual(by_path[str(repo_valid / "node_modules")].verdict, Verdict.KEEP)
+        self.assertIn(".sweepsmith.toml", by_path[str(repo_valid / "node_modules")].reason)
+
+        # Invalid repo configs are ignored as a whole with warnings; scan continues
+        self.assertEqual(
+            by_path[str(repo_bad_abs / "node_modules")].verdict, Verdict.CANDIDATE
+        )
+        self.assertEqual(
+            by_path[str(repo_bad_dotdot / "node_modules")].verdict, Verdict.CANDIDATE
+        )
+        self.assertGreaterEqual(len(report.warnings), 2)
+
+    def test_k5_lsof_fail_du_timeout_and_protected_never_candidate(self) -> None:
+        root = self.work_dir / "k5"
+        proj = root / "app"
+        self.write_sized_file(proj / "Cargo.toml", 32, age_days=10)
+        self.write_sized_file(proj / "target" / "debug" / "bin", 4096, age_days=10)
+        protected_dir = root / "protected-vault"
+        self.write_sized_file(protected_dir / "target" / "keep.bin", 4096, age_days=10)
+        self.write_sized_file(protected_dir / "Cargo.toml", 32, age_days=10)
+        self.write_sized_file(proj / ".git" / "target" / "obj", 4096, age_days=10)
+        self.set_tree_age(root, 10)
+
+        # Custom rule trying to match everything named "target" even in protected areas
+        custom = load_rules_text(
+            """
+[[rule]]
+id = "all-targets"
+provider = "fs"
+find = { name = "target", type = "dir", kind = "build" }
+class = "regenerable"
+prove = ["not_open", "not_symlink", "inside_root"]
+min_age_days = 1
+min_size_mb = 0
+action = "delete"
+rebuild = "cargo build"
+"""
+        ).rules
+
+        machine = MachineConfig(protected=(protected_dir,))
+
+        # 1. Protected path never appears as candidate
+        items_ok, _ = self._scan_with_context(
+            roots=(root,), machine=machine, rules=custom
+        )
+        candidate_paths = {it.path for it in items_ok if it.verdict == Verdict.CANDIDATE}
+        self.assertEqual(candidate_paths, {str(proj / "target")})
+        self.assertNotIn(str(protected_dir / "target"), {it.path for it in items_ok})
+        self.assertNotIn(str(proj / ".git" / "target"), {it.path for it in items_ok})
+
+        # 2. Fake lsof fails -> affected item becomes keep (unsure: ...)
+        items_lsof, _ = self._scan_with_context(
+            roots=(root,),
+            machine=machine,
+            rules=custom,
+            env={**self.env, "FAKE_LSOF_EXIT": "1"},
+        )
+        t_lsof = next(it for it in items_lsof if it.path == str(proj / "target"))
+        self.assertEqual(t_lsof.verdict, Verdict.KEEP)
+        self.assertTrue(t_lsof.verdict_label.startswith("keep (unsure: "))
+
+        # 3. Fake du times out -> affected item becomes keep (unsure: ...)
+        items_du, _ = self._scan_with_context(
+            roots=(root,),
+            machine=machine,
+            rules=custom,
+            env={**self.env, "FAKE_DU_SLEEP": "1.5"},
+            timeout=0.1,
+        )
+        t_du = next(it for it in items_du if it.path == str(proj / "target"))
+        self.assertEqual(t_du.verdict, Verdict.KEEP)
+        self.assertTrue(t_du.verdict_label.startswith("keep (unsure: "))
+
+    def test_k6_docs_report_documents_json_keys(self) -> None:
+        doc_path = Path(__file__).resolve().parent.parent / "docs" / "REPORT.md"
+        self.assertTrue(doc_path.exists(), "docs/REPORT.md is missing")
+        doc_text = doc_path.read_text(encoding="utf-8")
+        for key in (
+            "schema_version",
+            "generated_at",
+            "roots",
+            "warnings",
+            "summary",
+            "totals_by_category",
+            "totals_by_class",
+            "items",
+            "verdict_label",
+            "action",
+            "undo",
+        ):
+            self.assertIn(key, doc_text)
+
+    def test_home_subpath_caches_scanned_while_protected_home_dirs_skipped(self) -> None:
+        uv_cache = self.home / ".cache" / "uv"
+        self.write_sized_file(uv_cache / "archive.tar", 55 * MiB, age_days=14)
+        self.set_tree_age(uv_cache, 14)
+
+        ssh_dir = self.home / ".ssh"
+        self.write_sized_file(ssh_dir / "id_test", 1024, age_days=30)
+        self.set_tree_age(ssh_dir, 30)
+
+        app_support = self.home / "Library" / "Application Support" / "SomeApp"
+        self.write_sized_file(app_support / "state.db", 55 * MiB, age_days=30)
+        self.set_tree_age(app_support, 30)
+
+        items, _ = self._scan_with_context(roots=(self.home,))
+        by_path = {it.path: it for it in items}
+        self.assertIn(str(uv_cache), by_path)
+        self.assertEqual(by_path[str(uv_cache)].verdict, Verdict.CANDIDATE)
+        self.assertEqual(by_path[str(uv_cache)].action.argv, ("uv", "cache", "prune"))
+        self.assertNotIn(str(ssh_dir), by_path)
+        self.assertNotIn(str(app_support), by_path)
+
+
+if __name__ == "__main__":
+    unittest.main()

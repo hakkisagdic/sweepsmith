@@ -1,0 +1,188 @@
+# Default ecosystem, cache, scratch, and log rules for sweepsmith.
+
+[[rule]]
+id = "node-deps"
+provider = "fs"
+find = { name = "node_modules", type = "dir", beside = ["package.json"], kind = "deps" }
+class = "regenerable"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+min_age_days = 7
+min_size_mb = 50
+action = "delete"
+rebuild = "npm ci"
+
+[[rule]]
+id = "python-venv"
+provider = "fs"
+find = { name = [".venv", "venv"], type = "dir", beside = ["pyproject.toml", "requirements.txt", "setup.py", "setup.cfg", "Pipfile"], kind = "deps" }
+class = "regenerable"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+min_age_days = 7
+min_size_mb = 0
+action = "delete"
+rebuild = "uv sync"
+
+[[rule]]
+id = "python-pycache"
+provider = "fs"
+find = { name = "__pycache__", type = "dir", kind = "build" }
+class = "regenerable"
+prove = ["not_open", "not_symlink", "inside_root"]
+min_age_days = 7
+min_size_mb = 0
+action = "delete"
+rebuild = "python3 -m compileall"
+
+[[rule]]
+id = "rust-target"
+provider = "fs"
+find = { name = "target", type = "dir", beside = ["Cargo.toml"], kind = "build" }
+class = "regenerable"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+min_age_days = 7
+min_size_mb = 0
+action = "delete"
+rebuild = "cargo build"
+
+[[rule]]
+id = "gradle-cache"
+provider = "fs"
+find = { name = ".gradle", type = "dir", beside = ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"], kind = "build" }
+class = "regenerable"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+min_age_days = 7
+min_size_mb = 0
+action = "delete"
+rebuild = "gradle build"
+
+[[rule]]
+id = "project-build-dist"
+provider = "fs"
+find = { name = ["build", "dist"], type = "dir", beside = ["package.json", "pyproject.toml", "setup.py", "Cargo.toml", "build.gradle", "build.gradle.kts", "CMakeLists.txt"], kind = "build" }
+class = "regenerable"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+min_age_days = 7
+min_size_mb = 10
+action = "delete"
+rebuild = "project build"
+
+[[rule]]
+id = "xcode-derived-data"
+provider = "fs"
+find = { subpath = ["Library/Developer/Xcode/DerivedData"], type = "dir", kind = "caches" }
+class = "regenerable"
+prove = ["not_open", "not_symlink", "inside_root"]
+min_age_days = 7
+min_size_mb = 50
+action = "delete"
+rebuild = "xcodebuild"
+
+[[rule]]
+id = "uv-cache"
+provider = "fs"
+find = { subpath = [".cache/uv", "Library/Caches/uv"], type = "dir", kind = "caches" }
+class = "regenerable"
+prove = ["not_open", "not_symlink", "inside_root"]
+min_age_days = 7
+min_size_mb = 50
+action = ["uv", "cache", "prune"]
+rebuild = "uv sync"
+
+[[rule]]
+id = "pnpm-store"
+provider = "fs"
+find = { subpath = ["Library/pnpm/store", ".local/share/pnpm/store", ".pnpm-store"], type = "dir", kind = "caches" }
+class = "regenerable"
+prove = ["not_open", "not_symlink", "inside_root"]
+min_age_days = 7
+min_size_mb = 50
+action = ["pnpm", "store", "prune"]
+rebuild = "pnpm install"
+
+[[rule]]
+id = "npm-cache"
+provider = "fs"
+find = { subpath = [".npm/_cacache", "Library/Caches/npm"], type = "dir", kind = "caches" }
+class = "regenerable"
+prove = ["not_open", "not_symlink", "inside_root"]
+min_age_days = 7
+min_size_mb = 50
+action = "delete"
+rebuild = "npm install"
+
+[[rule]]
+id = "pip-cache"
+provider = "fs"
+find = { subpath = [".cache/pip", "Library/Caches/pip"], type = "dir", kind = "caches" }
+class = "regenerable"
+prove = ["not_open", "not_symlink", "inside_root"]
+min_age_days = 7
+min_size_mb = 50
+action = "delete"
+rebuild = "pip install"
+
+[[rule]]
+id = "homebrew-cache"
+provider = "fs"
+find = { subpath = ["Library/Caches/Homebrew", ".cache/homebrew"], type = "dir", kind = "caches" }
+class = "regenerable"
+prove = ["not_open", "not_symlink", "inside_root"]
+min_age_days = 7
+min_size_mb = 50
+action = "delete"
+rebuild = "brew fetch"
+
+[[rule]]
+id = "hf-cache"
+provider = "fs"
+find = { subpath = [".cache/huggingface/hub"], type = "dir", kind = "caches" }
+class = "regenerable"
+prove = ["not_open", "not_symlink", "inside_root"]
+min_age_days = 14
+min_size_mb = 100
+action = "report"
+rebuild = "hf download"
+
+[[rule]]
+id = "claude-worktrees"
+provider = "fs"
+find = { subpath = [".claude/worktrees"], type = "dir", kind = "scratch" }
+class = "authored"
+prove = ["not_open", "not_symlink", "inside_root"]
+min_age_days = 1
+min_size_mb = 0
+action = "report"
+rebuild = ""
+
+[[rule]]
+id = "agent-scratchpad"
+provider = "fs"
+find = { name = "scratchpad", type = "dir", kind = "scratch" }
+class = "authored"
+prove = ["not_open", "not_symlink", "inside_root"]
+min_age_days = 1
+min_size_mb = 0
+action = "quarantine"
+rebuild = ""
+
+[[rule]]
+id = "log-dirs"
+provider = "fs"
+find = { name = "logs", type = "dir", kind = "logs" }
+class = "authored"
+prove = ["not_open", "not_symlink", "inside_root"]
+min_age_days = 7
+min_size_mb = 10
+action = "quarantine"
+rebuild = ""
+
+[[rule]]
+id = "log-files"
+provider = "fs"
+find = { name = "*.log", type = "file", kind = "logs" }
+class = "authored"
+prove = ["not_open", "not_symlink", "inside_root"]
+min_age_days = 7
+min_size_mb = 10
+action = "quarantine"
+rebuild = ""
