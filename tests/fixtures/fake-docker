@@ -1,0 +1,486 @@
+#!/usr/bin/env python3
+"""Fake read-only docker CLI fixture for sweepsmith tests."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from typing import Any
+
+_FORBIDDEN_VERBS = frozenset({"rm", "rmi", "prune", "kill", "stop"})
+
+
+def _log_argv(argv: list[str]) -> None:
+    log_path = os.environ.get("FAKE_DOCKER_LOG", "").strip()
+    if not log_path:
+        return
+    with open(log_path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(argv) + "\n")
+
+
+def _parse_labels_dict(raw: Any) -> dict[str, str]:
+    if isinstance(raw, dict):
+        return {str(k): str(v) for k, v in raw.items()}
+    if isinstance(raw, str) and raw.strip():
+        out: dict[str, str] = {}
+        for part in raw.split(","):
+            if "=" in part:
+                k, v = part.split("=", 1)
+                out[k.strip()] = v.strip()
+        return out
+    return {}
+
+
+def _format_labels_str(raw: Any) -> str:
+    if isinstance(raw, str):
+        return raw
+    if isinstance(raw, dict):
+        return ",".join(f"{k}={v}" for k, v in sorted(raw.items()))
+    return ""
+
+
+def _human_size(num_bytes: int) -> str:
+    if num_bytes <= 0:
+        return "0B"
+    units = ("B", "KB", "MB", "GB", "TB")
+    val = float(num_bytes)
+    for unit in units:
+        if val < 1000.0 or unit == units[-1]:
+            if unit == "B":
+                return f"{int(val)}B"
+            return f"{val:.1f}{unit}"
+        val /= 1000.0
+    return f"{num_bytes}B"
+
+
+def _extract_format(args: list[str]) -> tuple[str | None, list[str]]:
+    fmt: str | None = None
+    remaining: list[str] = []
+    idx = 0
+    while idx < len(args):
+        arg = args[idx]
+        if arg.startswith("--format="):
+            fmt = arg[len("--format=") :]
+            idx += 1
+            continue
+        if arg == "--format":
+            if idx + 1 < len(args):
+                fmt = args[idx + 1]
+                idx += 2
+                continue
+            return None, remaining
+        remaining.append(arg)
+        idx += 1
+    if not fmt:
+        return None, remaining
+    return fmt, remaining
+
+
+def _load_state() -> dict[str, Any]:
+    state_path = os.environ.get("FAKE_DOCKER_STATE", "").strip()
+    if not state_path or not os.path.exists(state_path):
+        return {"containers": [], "images": [], "volumes": [], "build_cache": {}}
+    with open(state_path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        return {"containers": [], "images": [], "volumes": [], "build_cache": {}}
+    return data
+
+
+def _resolve_subcommand(args: list[str]) -> tuple[str | None, list[str]]:
+    if not args:
+        return None, []
+    if len(args) >= 2 and (args[0], args[1]) in {
+        ("volume", "ls"),
+        ("system", "df"),
+        ("buildx", "du"),
+    }:
+        return f"{args[0]} {args[1]}", args[2:]
+    if args[0] in {"ps", "images", "inspect"}:
+        return args[0], args[1:]
+    return None, args
+
+
+def _container_ps_row(c: dict[str, Any]) -> dict[str, Any]:
+    size_val = c.get("Size", "0B")
+    if isinstance(size_val, int):
+        size_val = _human_size(size_val)
+    return {
+        "ID": str(c.get("ID", c.get("Id", ""))),
+        "Names": str(c.get("Names", c.get("Name", ""))),
+        "Image": str(c.get("Image", "")),
+        "State": str(c.get("State", "exited")),
+        "Status": str(c.get("Status", c.get("State", "Exited (0)"))),
+        "Size": str(size_val),
+        "CreatedAt": str(c.get("CreatedAt", "")),
+        "Labels": _format_labels_str(c.get("Labels", {})),
+    }
+
+
+def _image_row(img: dict[str, Any]) -> dict[str, Any]:
+    size_val = img.get("Size", "0B")
+    if isinstance(size_val, int):
+        size_val = _human_size(size_val)
+    return {
+        "ID": str(img.get("ID", img.get("Id", ""))),
+        "Repository": str(img.get("Repository", "<none>")),
+        "Tag": str(img.get("Tag", "<none>")),
+        "Size": str(size_val),
+        "CreatedAt": str(img.get("CreatedAt", "")),
+    }
+
+
+def _volume_row(vol: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "Name": str(vol.get("Name", "")),
+        "Driver": str(vol.get("Driver", "local")),
+        "Labels": _format_labels_str(vol.get("Labels", {})),
+        "Mountpoint": str(vol.get("Mountpoint", "")),
+        "Scope": str(vol.get("Scope", "local")),
+    }
+
+
+def _container_inspect_record(c: dict[str, Any]) -> dict[str, Any]:
+    cid = str(c.get("ID", c.get("Id", "")))
+    name = str(c.get("Names", c.get("Name", "")))
+    if name and not name.startswith("/"):
+        name = "/" + name
+    state_str = str(c.get("State", "exited")).lower()
+    size_bytes = c.get("SizeBytes")
+    if size_bytes is None and isinstance(c.get("Size"), int):
+        size_bytes = c["Size"]
+    labels = _parse_labels_dict(c.get("Labels", {}))
+    return {
+        "Id": cid,
+        "Name": name,
+        "Created": str(c.get("CreatedAt", "")),
+        "Image": str(c.get("ImageID", c.get("Image", ""))),
+        "SizeRw": size_bytes if isinstance(size_bytes, int) else 0,
+        "State": {
+            "Status": state_str,
+            "Running": state_str == "running",
+            "Paused": state_str == "paused",
+            "Restarting": state_str == "restarting",
+            "Dead": state_str == "dead",
+        },
+        "Config": {
+            "Image": str(c.get("Image", "")),
+            "Labels": labels,
+        },
+    }
+
+
+def _image_inspect_record(img: dict[str, Any]) -> dict[str, Any]:
+    iid = str(img.get("ID", img.get("Id", "")))
+    repo = str(img.get("Repository", "<none>"))
+    tag = str(img.get("Tag", "<none>"))
+    repo_tags: list[str] = []
+    if repo and repo != "<none>" and tag and tag != "<none>":
+        repo_tags.append(f"{repo}:{tag}")
+    if isinstance(img.get("RepoTags"), list):
+        repo_tags = [str(t) for t in img["RepoTags"]]
+    size_bytes = img.get("SizeBytes")
+    if size_bytes is None and isinstance(img.get("Size"), int):
+        size_bytes = img["Size"]
+    labels = _parse_labels_dict(img.get("Labels", {}))
+    return {
+        "Id": iid,
+        "RepoTags": repo_tags,
+        "Created": str(img.get("CreatedAt", "")),
+        "Size": size_bytes if isinstance(size_bytes, int) else 0,
+        "Config": {
+            "Labels": labels,
+        },
+    }
+
+
+def _volume_inspect_record(vol: dict[str, Any]) -> dict[str, Any]:
+    labels = _parse_labels_dict(vol.get("Labels", {}))
+    size_bytes = vol.get("SizeBytes")
+    if size_bytes is None and isinstance(vol.get("Size"), int):
+        size_bytes = vol["Size"]
+    rec: dict[str, Any] = {
+        "Name": str(vol.get("Name", "")),
+        "Driver": str(vol.get("Driver", "local")),
+        "CreatedAt": str(vol.get("CreatedAt", "")),
+        "Mountpoint": str(vol.get("Mountpoint", "")),
+        "Labels": labels,
+    }
+    if isinstance(size_bytes, int):
+        rec["UsageData"] = {"Size": size_bytes, "RefCount": int(vol.get("RefCount", 0))}
+    return rec
+
+
+def _handle_inspect(
+    rest: list[str], fmt: str, state: dict[str, Any]
+) -> tuple[int, str, str]:
+    targets: list[str] = []
+    idx = 0
+    while idx < len(rest):
+        arg = rest[idx]
+        if arg.startswith("--type="):
+            idx += 1
+            continue
+        if arg == "--type":
+            idx += 2
+            continue
+        if arg in {"-s", "--size"}:
+            idx += 1
+            continue
+        if arg.startswith("-"):
+            idx += 1
+            continue
+        targets.append(arg)
+        idx += 1
+
+    containers = state.get("containers", [])
+    images = state.get("images", [])
+    volumes = state.get("volumes", [])
+
+    records: list[dict[str, Any]] = []
+    for target in targets:
+        matched: dict[str, Any] | None = None
+        for c in containers:
+            cid = str(c.get("ID", c.get("Id", "")))
+            cname = str(c.get("Names", c.get("Name", "")))
+            if target in (cid, cname) or (cid and cid.startswith(target)):
+                matched = _container_inspect_record(c)
+                break
+        if matched is None:
+            for img in images:
+                iid = str(img.get("ID", img.get("Id", "")))
+                repo = str(img.get("Repository", ""))
+                tag = str(img.get("Tag", ""))
+                ref = f"{repo}:{tag}" if repo and tag else ""
+                if target in (iid, ref) or (iid and iid.startswith(target)):
+                    matched = _image_inspect_record(img)
+                    break
+        if matched is None:
+            for vol in volumes:
+                vname = str(vol.get("Name", ""))
+                if target == vname:
+                    matched = _volume_inspect_record(vol)
+                    break
+        if matched is None:
+            return 1, "", f"Error: No such object: {target}\n"
+        records.append(matched)
+
+    if fmt.strip() == "json":
+        return 0, json.dumps(records) + "\n", ""
+    lines = [json.dumps(r) for r in records]
+    return 0, ("\n".join(lines) + "\n") if lines else "", ""
+
+
+def _handle_system_df(rest: list[str], state: dict[str, Any]) -> str:
+    verbose = "-v" in rest or "--verbose" in rest
+    containers = state.get("containers", [])
+    images = state.get("images", [])
+    volumes = state.get("volumes", [])
+    build_cache = state.get("build_cache", {})
+
+    if verbose:
+        cache_entries = (
+            build_cache
+            if isinstance(build_cache, list)
+            else build_cache.get("Entries", [])
+        )
+        vol_rows: list[dict[str, Any]] = []
+        for vol in volumes:
+            size_val = vol.get("SizeBytes", vol.get("Size", 0))
+            if isinstance(size_val, int):
+                size_text = _human_size(size_val)
+            else:
+                size_text = str(size_val)
+            vol_rows.append(
+                {
+                    "Name": str(vol.get("Name", "")),
+                    "Driver": str(vol.get("Driver", "local")),
+                    "Mountpoint": str(vol.get("Mountpoint", "")),
+                    "Labels": _format_labels_str(vol.get("Labels", {})),
+                    "Size": size_text,
+                    "Links": str(vol.get("Links", vol.get("RefCount", 0))),
+                }
+            )
+        img_rows = [_image_row(img) for img in images]
+        ctr_rows = [_container_ps_row(c) for c in containers]
+        payload = {
+            "Images": img_rows,
+            "Containers": ctr_rows,
+            "Volumes": vol_rows,
+            "BuildCache": cache_entries,
+        }
+        return json.dumps(payload) + "\n"
+
+    total_cache_size = 0
+    reclaimable_cache_size = 0
+    active_cache = 0
+    cache_count = 0
+    if isinstance(build_cache, dict):
+        entries = build_cache.get("Entries", [])
+        cache_count = int(build_cache.get("TotalCount", len(entries)))
+        total_cache_size = int(
+            build_cache.get(
+                "TotalBytes",
+                sum(int(e.get("SizeBytes", 0)) for e in entries if isinstance(e, dict)),
+            )
+        )
+        reclaimable_cache_size = int(
+            build_cache.get(
+                "ReclaimableBytes",
+                sum(
+                    int(e.get("SizeBytes", 0))
+                    for e in entries
+                    if isinstance(e, dict) and not e.get("InUse", False)
+                ),
+            )
+        )
+        active_cache = int(
+            build_cache.get(
+                "ActiveCount",
+                sum(1 for e in entries if isinstance(e, dict) and e.get("InUse", False)),
+            )
+        )
+
+    rows = [
+        {
+            "Type": "Images",
+            "TotalCount": str(len(images)),
+            "Active": "0",
+            "Size": _human_size(
+                sum(int(img.get("SizeBytes", 0)) for img in images if isinstance(img, dict))
+            ),
+            "Reclaimable": "0B (0%)",
+        },
+        {
+            "Type": "Containers",
+            "TotalCount": str(len(containers)),
+            "Active": str(
+                sum(
+                    1
+                    for c in containers
+                    if str(c.get("State", "")).lower() == "running"
+                )
+            ),
+            "Size": _human_size(
+                sum(int(c.get("SizeBytes", 0)) for c in containers if isinstance(c, dict))
+            ),
+            "Reclaimable": "0B (0%)",
+        },
+        {
+            "Type": "Local Volumes",
+            "TotalCount": str(len(volumes)),
+            "Active": "0",
+            "Size": _human_size(
+                sum(int(v.get("SizeBytes", 0)) for v in volumes if isinstance(v, dict))
+            ),
+            "Reclaimable": "0B (0%)",
+        },
+        {
+            "Type": "Build Cache",
+            "TotalCount": str(cache_count),
+            "Active": str(active_cache),
+            "Size": _human_size(total_cache_size),
+            "Reclaimable": _human_size(reclaimable_cache_size),
+        },
+    ]
+    return "\n".join(json.dumps(r) for r in rows) + "\n"
+
+
+def main() -> int:
+    argv = sys.argv[1:]
+    _log_argv(argv)
+
+    sleep_raw = os.environ.get("FAKE_DOCKER_SLEEP", "").strip()
+    if sleep_raw:
+        time.sleep(float(sleep_raw))
+
+    if any(tok in _FORBIDDEN_VERBS for tok in argv[:2]):
+        sys.stderr.write(f"fake-docker refused mutating command: {argv!r}\n")
+        return 99
+
+    subcmd, rest = _resolve_subcommand(argv)
+    if subcmd is None:
+        sys.stderr.write(f"fake-docker unsupported command: {argv!r}\n")
+        return 2
+
+    fmt, remaining = _extract_format(rest)
+    if fmt is None:
+        sys.stderr.write(f"fake-docker requires --format on {subcmd}\n")
+        return 2
+
+    fail_subcmd = os.environ.get("FAKE_DOCKER_FAIL_SUBCMD", "").strip()
+    exit_raw = os.environ.get("FAKE_DOCKER_EXIT", "").strip()
+    if fail_subcmd:
+        if fail_subcmd == subcmd:
+            err = os.environ.get(
+                "FAKE_DOCKER_STDERR",
+                "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?",
+            )
+            sys.stderr.write(err + "\n")
+            return int(exit_raw) if exit_raw and int(exit_raw) != 0 else 1
+    elif exit_raw and int(exit_raw) != 0:
+        err = os.environ.get(
+            "FAKE_DOCKER_STDERR",
+            "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?",
+        )
+        sys.stderr.write(err + "\n")
+        return int(exit_raw)
+
+    if "FAKE_DOCKER_RAW_STDOUT" in os.environ:
+        raw_subcmd = os.environ.get("FAKE_DOCKER_RAW_SUBCMD", "").strip()
+        if not raw_subcmd or raw_subcmd == subcmd:
+            sys.stdout.write(os.environ["FAKE_DOCKER_RAW_STDOUT"])
+            return 0
+
+    state = _load_state()
+
+    if subcmd == "ps":
+        show_all = "-a" in remaining or "--all" in remaining
+        lines = []
+        for c in state.get("containers", []):
+            if not show_all and str(c.get("State", "")).lower() != "running":
+                continue
+            lines.append(json.dumps(_container_ps_row(c)))
+        if lines:
+            sys.stdout.write("\n".join(lines) + "\n")
+        return 0
+
+    if subcmd == "images":
+        lines = [json.dumps(_image_row(img)) for img in state.get("images", [])]
+        if lines:
+            sys.stdout.write("\n".join(lines) + "\n")
+        return 0
+
+    if subcmd == "volume ls":
+        lines = [json.dumps(_volume_row(vol)) for vol in state.get("volumes", [])]
+        if lines:
+            sys.stdout.write("\n".join(lines) + "\n")
+        return 0
+
+    if subcmd == "system df":
+        sys.stdout.write(_handle_system_df(remaining, state))
+        return 0
+
+    if subcmd == "buildx du":
+        bc = state.get("build_cache", {})
+        entries = bc if isinstance(bc, list) else bc.get("Entries", [])
+        lines = [json.dumps(e) for e in entries]
+        if lines:
+            sys.stdout.write("\n".join(lines) + "\n")
+        return 0
+
+    if subcmd == "inspect":
+        rc, out, err = _handle_inspect(remaining, fmt, state)
+        if err:
+            sys.stderr.write(err)
+        if out:
+            sys.stdout.write(out)
+        return rc
+
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
