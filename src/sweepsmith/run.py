@@ -1,0 +1,267 @@
+"""Allowlisted read-only subprocess runner (the only module importing subprocess)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import subprocess
+from typing import Mapping, Sequence
+
+
+DEFAULT_TIMEOUT_SECONDS = 10.0
+
+_ALLOWED_COMMANDS = frozenset({"git", "docker", "lsof", "du", "df", "ollama", "mo"})
+_GIT_BRANCH_FORBIDDEN_SHORT = frozenset("dDmMcCf")
+_GIT_BRANCH_FORBIDDEN_LONG = frozenset(
+    {
+        "--delete",
+        "--move",
+        "--copy",
+        "--force",
+        "--set-upstream-to",
+        "--unset-upstream",
+        "--edit-description",
+        "--create-reflog",
+    }
+)
+_DOCKER_FORMAT_SUBCOMMANDS = frozenset({"ps", "images", "inspect"})
+_DOCKER_TWO_PART_FORMAT_SUBCOMMANDS = frozenset(
+    {("volume", "ls"), ("system", "df"), ("buildx", "du")}
+)
+
+
+class DisallowedCommandError(ValueError):
+    """Raised when an argv is outside the read-only allowlist."""
+
+
+@dataclass(frozen=True)
+class RunResult:
+    """Outcome of executing an allowlisted read-only command."""
+
+    argv: tuple[str, ...]
+    returncode: int | None
+    stdout: str
+    stderr: str
+    ok: bool
+    unsure: bool
+    reason: str = ""
+
+
+def _has_docker_format(args: Sequence[str]) -> bool:
+    for idx, arg in enumerate(args):
+        if arg.startswith("--format=") and len(arg) > len("--format="):
+            return True
+        if arg == "--format" and idx + 1 < len(args) and bool(args[idx + 1]):
+            return True
+    return False
+
+
+def _is_allowed_git(args: Sequence[str]) -> bool:
+    idx = 0
+    if len(args) >= 2 and args[0] == "-C":
+        if not args[1]:
+            return False
+        idx = 2
+    if idx >= len(args):
+        return False
+
+    sub = args[idx]
+    tail = args[idx + 1 :]
+
+    if sub in {"status", "rev-parse", "merge-base", "for-each-ref"}:
+        return "-c" not in tail
+
+    if sub == "worktree":
+        return bool(tail) and tail[0] == "list"
+
+    if sub == "branch":
+        if "--list" not in tail:
+            return False
+        for flag in tail:
+            if flag in _GIT_BRANCH_FORBIDDEN_LONG or any(
+                flag.startswith(bad + "=") for bad in _GIT_BRANCH_FORBIDDEN_LONG
+            ):
+                return False
+            if flag.startswith("-") and not flag.startswith("--"):
+                if any(ch in _GIT_BRANCH_FORBIDDEN_SHORT for ch in flag[1:]):
+                    return False
+        return True
+
+    if sub == "symbolic-ref":
+        positional = 0
+        after_double_dash = False
+        for arg in tail:
+            if not after_double_dash and arg == "--":
+                after_double_dash = True
+                continue
+            if not after_double_dash and arg.startswith("-"):
+                if arg in {"-d", "--delete"}:
+                    return False
+                if arg not in {"-q", "--quiet", "--short", "--recurse", "--no-recurse"}:
+                    return False
+            else:
+                positional += 1
+        return positional == 1
+
+    return False
+
+
+def _is_allowed_docker(args: Sequence[str]) -> bool:
+    if not args:
+        return False
+    if args[0] in _DOCKER_FORMAT_SUBCOMMANDS:
+        return _has_docker_format(args[1:])
+    if len(args) >= 2 and (args[0], args[1]) in _DOCKER_TWO_PART_FORMAT_SUBCOMMANDS:
+        return _has_docker_format(args[2:])
+    return False
+
+
+def _is_allowed_mo(args: Sequence[str]) -> bool:
+    if args == ["--version"] or args == ("--version",):
+        return True
+    if len(args) >= 2 and args[0] == "clean" and "--dry-run" in args[1:]:
+        return True
+    return False
+
+
+def is_allowed_argv(argv: Sequence[str]) -> bool:
+    """Return True if argv matches the strict read-only subprocess allowlist."""
+    if not argv or not all(isinstance(part, str) and part and "\x00" not in part for part in argv):
+        return False
+
+    exe = argv[0]
+    if "/" in exe or "\\" in exe:
+        p = Path(exe)
+        if not p.is_absolute() or ".." in p.parts:
+            return False
+        cmd = p.name
+    else:
+        cmd = exe
+
+    if cmd not in _ALLOWED_COMMANDS:
+        return False
+
+    rest = list(argv[1:])
+    if cmd == "git":
+        return _is_allowed_git(rest)
+    if cmd == "docker":
+        return _is_allowed_docker(rest)
+    if cmd in {"lsof", "du", "df"}:
+        return True
+    if cmd == "ollama":
+        return rest == ["list"]
+    if cmd == "mo":
+        return _is_allowed_mo(rest)
+    return False
+
+
+def run_readonly(
+    argv: Sequence[str],
+    *,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    env: Mapping[str, str] | None = None,
+    cwd: Path | str | None = None,
+) -> RunResult:
+    """Execute an allowlisted read-only command, returning unsure on error or timeout."""
+    if not is_allowed_argv(argv):
+        raise DisallowedCommandError(f"command refused by read-only allowlist: {list(argv)!r}")
+
+    argv_tuple = tuple(argv)
+    cmd_name = Path(argv_tuple[0]).name
+    run_env = dict(os.environ if env is None else env)
+    if cmd_name == "git":
+        run_env["GIT_OPTIONAL_LOCKS"] = "0"
+
+    try:
+        proc = subprocess.run(
+            list(argv_tuple),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            env=run_env,
+            cwd=str(cwd) if cwd is not None else None,
+            shell=False,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return RunResult(
+            argv=argv_tuple,
+            returncode=None,
+            stdout="",
+            stderr="",
+            ok=False,
+            unsure=True,
+            reason=f"{cmd_name} timed out after {timeout:g}s",
+        )
+    except OSError as exc:
+        return RunResult(
+            argv=argv_tuple,
+            returncode=None,
+            stdout="",
+            stderr=str(exc),
+            ok=False,
+            unsure=True,
+            reason=f"{cmd_name} failed: {exc}",
+        )
+
+    if proc.returncode != 0:
+        return RunResult(
+            argv=argv_tuple,
+            returncode=proc.returncode,
+            stdout=proc.stdout,
+            stderr=proc.stderr,
+            ok=False,
+            unsure=True,
+            reason=f"{cmd_name} exited with status {proc.returncode}",
+        )
+
+    return RunResult(
+        argv=argv_tuple,
+        returncode=0,
+        stdout=proc.stdout,
+        stderr=proc.stderr,
+        ok=True,
+        unsure=False,
+        reason="",
+    )
+
+
+class Runner:
+    """Configurable runner wrapper injected via ScanContext."""
+
+    def __init__(
+        self,
+        *,
+        timeout: float = DEFAULT_TIMEOUT_SECONDS,
+        env: Mapping[str, str] | None = None,
+    ) -> None:
+        self.timeout = timeout
+        self.env = dict(env) if env is not None else None
+
+    def run(
+        self,
+        argv: Sequence[str],
+        *,
+        timeout: float | None = None,
+        cwd: Path | str | None = None,
+    ) -> RunResult:
+        effective_timeout = self.timeout if timeout is None else timeout
+        return run_readonly(
+            argv,
+            timeout=effective_timeout,
+            env=self.env,
+            cwd=cwd,
+        )
+
+
+__all__ = [
+    "DEFAULT_TIMEOUT_SECONDS",
+    "DisallowedCommandError",
+    "RunResult",
+    "Runner",
+    "is_allowed_argv",
+    "run_readonly",
+]
