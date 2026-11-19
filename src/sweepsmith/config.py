@@ -19,6 +19,7 @@ ALLOWED_MACHINE_KEYS = frozenset(
         "temp_prefixes",
         "sessions",
         "alarm_gb",
+        "trash_advice_gb",
         "notify_cmd",
         "ledger_mirror",
     }
@@ -35,6 +36,7 @@ class MachineConfig:
     temp_prefixes: dict[str, str] = field(default_factory=dict)
     sessions: tuple[str, ...] = ()
     alarm_gb: float = 60.0
+    trash_advice_gb: float = 20.0
     notify_cmd: tuple[str, ...] = ()
     ledger_mirror: Path | None = None
 
@@ -150,6 +152,22 @@ def load_machine_config(
         else:
             _record_warning(warnings, f"machine config {cfg_path}: invalid alarm_gb, using 60.0")
 
+    trash_advice_gb = 20.0
+    if "trash_advice_gb" in data:
+        raw_trash = data["trash_advice_gb"]
+        if (
+            not isinstance(raw_trash, bool)
+            and isinstance(raw_trash, (int, float))
+            and math.isfinite(float(raw_trash))
+            and float(raw_trash) >= 0
+        ):
+            trash_advice_gb = float(raw_trash)
+        else:
+            _record_warning(
+                warnings,
+                f"machine config {cfg_path}: invalid trash_advice_gb, using 20.0",
+            )
+
     notify_cmd: tuple[str, ...] = ()
     if "notify_cmd" in data:
         raw_cmd = data["notify_cmd"]
@@ -174,6 +192,7 @@ def load_machine_config(
         temp_prefixes=temp_prefixes,
         sessions=sessions,
         alarm_gb=alarm_gb,
+        trash_advice_gb=trash_advice_gb,
         notify_cmd=notify_cmd,
         ledger_mirror=ledger_mirror,
     )
