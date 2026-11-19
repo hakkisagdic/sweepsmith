@@ -1,0 +1,256 @@
+"""Text and JSON scan reporting with totals by category and class."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+from typing import Any, Iterable
+
+from sweepsmith.engine import category_for_kind
+from sweepsmith.model import Cls, Item, Verdict
+
+
+SCHEMA_VERSION = 1
+
+REPORT_CATEGORIES: tuple[str, ...] = (
+    "deps/build",
+    "caches",
+    "temp",
+    "logs",
+    "worktrees",
+    "docker",
+    "models",
+    "other",
+)
+
+REPORT_CLASSES: tuple[str, ...] = (
+    str(Cls.REGENERABLE),
+    str(Cls.AUTHORED),
+    str(Cls.FOREIGN),
+    str(Cls.UNKNOWN),
+)
+
+
+@dataclass(frozen=True)
+class BucketTotals:
+    """Aggregated counts and byte totals for a category or class."""
+
+    count: int = 0
+    bytes: int = 0
+    candidate_count: int = 0
+    candidate_bytes: int = 0
+    keep_count: int = 0
+    keep_bytes: int = 0
+
+    def to_dict(self) -> dict[str, int]:
+        return {
+            "count": self.count,
+            "bytes": self.bytes,
+            "candidate_count": self.candidate_count,
+            "candidate_bytes": self.candidate_bytes,
+            "keep_count": self.keep_count,
+            "keep_bytes": self.keep_bytes,
+        }
+
+
+@dataclass(frozen=True)
+class ScanReport:
+    """Structured report produced from a completed scan."""
+
+    schema_version: int
+    generated_at: str
+    roots: tuple[str, ...]
+    warnings: tuple[str, ...]
+    items: tuple[Item, ...]
+    totals_by_category: dict[str, BucketTotals]
+    totals_by_class: dict[str, BucketTotals]
+    summary: dict[str, int]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "generated_at": self.generated_at,
+            "roots": list(self.roots),
+            "warnings": list(self.warnings),
+            "summary": dict(self.summary),
+            "totals_by_category": {
+                k: v.to_dict() for k, v in self.totals_by_category.items()
+            },
+            "totals_by_class": {
+                k: v.to_dict() for k, v in self.totals_by_class.items()
+            },
+            "items": [
+                item.to_dict(category=item.category or category_for_kind(item.kind))
+                for item in self.items
+            ],
+        }
+
+
+def _accumulate(buckets: dict[str, list[int]], key: str, item: Item) -> None:
+    arr = buckets.setdefault(key, [0, 0, 0, 0, 0, 0])
+    arr[0] += 1
+    arr[1] += item.size_bytes
+    if item.verdict == Verdict.CANDIDATE:
+        arr[2] += 1
+        arr[3] += item.size_bytes
+    else:
+        arr[4] += 1
+        arr[5] += item.size_bytes
+
+
+def build_report(
+    items: Iterable[Item],
+    *,
+    roots: Iterable[Path | str],
+    warnings: Iterable[str] = (),
+    generated_at: str | None = None,
+) -> ScanReport:
+    """Build an immutable ScanReport with category and class totals."""
+    item_tuple = tuple(items)
+    ts = generated_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    cat_acc: dict[str, list[int]] = {cat: [0, 0, 0, 0, 0, 0] for cat in REPORT_CATEGORIES}
+    cls_acc: dict[str, list[int]] = {cls_name: [0, 0, 0, 0, 0, 0] for cls_name in REPORT_CLASSES}
+
+    total_bytes = 0
+    candidate_items = 0
+    candidate_bytes = 0
+    keep_items = 0
+    keep_bytes = 0
+    unsure_items = 0
+
+    for item in item_tuple:
+        cat = item.category or category_for_kind(item.kind)
+        if cat not in cat_acc:
+            cat = "other"
+        _accumulate(cat_acc, cat, item)
+        _accumulate(cls_acc, str(item.cls), item)
+
+        total_bytes += item.size_bytes
+        if item.verdict == Verdict.CANDIDATE:
+            candidate_items += 1
+            candidate_bytes += item.size_bytes
+        else:
+            keep_items += 1
+            keep_bytes += item.size_bytes
+            if item.reason.startswith("unsure:"):
+                unsure_items += 1
+
+    totals_by_category = {
+        k: BucketTotals(*v) for k, v in cat_acc.items()
+    }
+    totals_by_class = {
+        k: BucketTotals(*v) for k, v in cls_acc.items()
+    }
+    summary = {
+        "total_items": len(item_tuple),
+        "total_bytes": total_bytes,
+        "candidate_items": candidate_items,
+        "candidate_bytes": candidate_bytes,
+        "keep_items": keep_items,
+        "keep_bytes": keep_bytes,
+        "unsure_items": unsure_items,
+    }
+
+    return ScanReport(
+        schema_version=SCHEMA_VERSION,
+        generated_at=ts,
+        roots=tuple(os.fspath(r) for r in roots),
+        warnings=tuple(warnings),
+        items=item_tuple,
+        totals_by_category=totals_by_category,
+        totals_by_class=totals_by_class,
+        summary=summary,
+    )
+
+
+def format_bytes(size_bytes: int) -> str:
+    """Format byte count using binary IEC units (B, KiB, MiB, GiB)."""
+    if size_bytes < 1024:
+        return f"{size_bytes} B"
+    units = ("KiB", "MiB", "GiB", "TiB")
+    value = float(size_bytes)
+    for unit in units:
+        value /= 1024.0
+        if value < 1024.0 or unit == units[-1]:
+            return f"{value:.2f} {unit}"
+    return f"{size_bytes} B"
+
+
+def format_json(report: ScanReport, *, indent: int = 2) -> str:
+    """Render report as formatted JSON string."""
+    return json.dumps(report.to_dict(), indent=indent, sort_keys=False) + "\n"
+
+
+def format_text(report: ScanReport) -> str:
+    """Render report as human-readable text showing totals and per-item verdicts."""
+    lines: list[str] = [
+        f"sweepsmith scan report (schema v{report.schema_version}) - {report.generated_at}",
+        f"Roots: {', '.join(report.roots) if report.roots else '(none)'}",
+    ]
+
+    if report.warnings:
+        lines.append("")
+        lines.append(f"Warnings ({len(report.warnings)}):")
+        for w in report.warnings:
+            lines.append(f"  - {w}")
+
+    s = report.summary
+    lines.append("")
+    lines.append(
+        f"Summary: {s['total_items']} items ({format_bytes(s['total_bytes'])}), "
+        f"{s['candidate_items']} candidate ({format_bytes(s['candidate_bytes'])}), "
+        f"{s['keep_items']} keep ({format_bytes(s['keep_bytes'])}), "
+        f"{s['unsure_items']} unsure"
+    )
+
+    lines.append("")
+    lines.append("Totals by category:")
+    for cat in REPORT_CATEGORIES:
+        b = report.totals_by_category[cat]
+        lines.append(
+            f"  {cat:<12} items={b.count:<4} total={format_bytes(b.bytes):<12} "
+            f"candidates={b.candidate_count:<4} ({format_bytes(b.candidate_bytes)})"
+        )
+
+    lines.append("")
+    lines.append("Totals by class:")
+    for cls_name in REPORT_CLASSES:
+        b = report.totals_by_class[cls_name]
+        lines.append(
+            f"  {cls_name:<12} items={b.count:<4} total={format_bytes(b.bytes):<12} "
+            f"candidates={b.candidate_count:<4} ({format_bytes(b.candidate_bytes)})"
+        )
+
+    lines.append("")
+    lines.append(f"Items ({len(report.items)}):")
+    if not report.items:
+        lines.append("  (none)")
+    else:
+        for item in report.items:
+            cat = item.category or category_for_kind(item.kind)
+            owner_part = f" owner={item.owner}" if item.owner else ""
+            undo_part = f" undo={item.undo!r}" if item.undo else ""
+            lines.append(
+                f"  [{item.verdict_label}] {item.cls} {cat} "
+                f"{format_bytes(item.size_bytes)} {item.age_days:.1f}d{owner_part} "
+                f"{item.path}{undo_part}"
+            )
+
+    return "\n".join(lines) + "\n"
+
+
+__all__ = [
+    "BucketTotals",
+    "REPORT_CATEGORIES",
+    "REPORT_CLASSES",
+    "SCHEMA_VERSION",
+    "ScanReport",
+    "build_report",
+    "format_bytes",
+    "format_json",
+    "format_text",
+]
