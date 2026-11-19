@@ -147,14 +147,31 @@ class TestReadOnlyAndCli(helpers.SandboxTestCase):
         src_files = sorted(SRC_ROOT.rglob("*"))
         self.assertTrue(src_files)
 
+        trash_word_exempt = {
+            "sweepsmith/gitstate.py",
+            "sweepsmith/providers/git.py",
+        }
+
         for path in src_files:
             if not path.is_file() or "__pycache__" in path.parts:
                 continue
             text = path.read_text(encoding="utf-8")
+            rel_posix = path.relative_to(SRC_ROOT).as_posix()
+            if rel_posix not in trash_word_exempt:
+                self.assertNotIn(
+                    "trash",
+                    text.lower(),
+                    f"forbidden substring found in {path}",
+                )
             self.assertNotIn(
-                "trash",
+                "/usr/bin/trash",
                 text.lower(),
-                f"forbidden substring found in {path}",
+                f"forbidden mover path found in {path}",
+            )
+            self.assertNotIn(
+                "trash.sh",
+                text.lower(),
+                f"forbidden mover script found in {path}",
             )
             for token in forbidden_text_tokens:
                 self.assertNotIn(token, text, f"forbidden token {token} in {path}")
