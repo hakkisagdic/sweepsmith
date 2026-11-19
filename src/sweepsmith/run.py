@@ -257,11 +257,92 @@ class Runner:
         )
 
 
+_FORBIDDEN_NOTIFY_BASENAMES = frozenset(
+    {"rm", "rmdir", "unlink", "pkill", "killall", "osascript"}
+)
+
+
+def run_notify(
+    argv: Sequence[str],
+    *,
+    stdin_text: str = "",
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    env: Mapping[str, str] | None = None,
+    cwd: Path | str | None = None,
+) -> RunResult:
+    """Execute the configured machine.toml notify command with shell=False."""
+    if not argv or not all(isinstance(part, str) and part and "\x00" not in part for part in argv):
+        raise DisallowedCommandError(f"notify command must be non-empty strings: {list(argv)!r}")
+
+    argv_tuple = tuple(argv)
+    cmd_name = Path(argv_tuple[0]).name
+    if not cmd_name or cmd_name.lower() in _FORBIDDEN_NOTIFY_BASENAMES:
+        raise DisallowedCommandError(f"notify command refused: {list(argv_tuple)!r}")
+
+    run_env = dict(os.environ if env is None else env)
+    try:
+        proc = subprocess.run(
+            list(argv_tuple),
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            env=run_env,
+            cwd=str(cwd) if cwd is not None else None,
+            shell=False,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return RunResult(
+            argv=argv_tuple,
+            returncode=None,
+            stdout="",
+            stderr="",
+            ok=False,
+            unsure=True,
+            reason=f"{cmd_name} timed out after {timeout:g}s",
+        )
+    except OSError as exc:
+        return RunResult(
+            argv=argv_tuple,
+            returncode=None,
+            stdout="",
+            stderr=str(exc),
+            ok=False,
+            unsure=True,
+            reason=f"{cmd_name} failed: {exc}",
+        )
+
+    if proc.returncode != 0:
+        return RunResult(
+            argv=argv_tuple,
+            returncode=proc.returncode,
+            stdout=proc.stdout,
+            stderr=proc.stderr,
+            ok=False,
+            unsure=True,
+            reason=f"{cmd_name} exited with status {proc.returncode}",
+        )
+
+    return RunResult(
+        argv=argv_tuple,
+        returncode=0,
+        stdout=proc.stdout,
+        stderr=proc.stderr,
+        ok=True,
+        unsure=False,
+        reason="",
+    )
+
+
 __all__ = [
     "DEFAULT_TIMEOUT_SECONDS",
     "DisallowedCommandError",
     "RunResult",
     "Runner",
     "is_allowed_argv",
+    "run_notify",
     "run_readonly",
 ]
