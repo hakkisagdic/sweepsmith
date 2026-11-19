@@ -153,6 +153,8 @@ class TestReadOnlyAndCli(helpers.SandboxTestCase):
             "sweepsmith/history.py",
             "sweepsmith/commands/history.py",
             "sweepsmith/commands/alarm.py",
+            "sweepsmith/gitstate.py",
+            "sweepsmith/providers/git.py",
         }
 
         for path in src_files:

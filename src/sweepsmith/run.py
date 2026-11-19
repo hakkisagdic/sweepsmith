@@ -72,6 +72,11 @@ def _is_allowed_git(args: Sequence[str]) -> bool:
     if sub in {"status", "rev-parse", "merge-base", "for-each-ref"}:
         return "-c" not in tail
 
+    if sub == "ls-remote":
+        return "-c" not in tail and not any(
+            arg == "-u" or arg.startswith("--upload-pack") for arg in tail
+        )
+
     if sub == "worktree":
         return bool(tail) and tail[0] == "list"
 

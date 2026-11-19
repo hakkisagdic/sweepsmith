@@ -18,7 +18,7 @@ from sweepsmith.engine import (
 )
 from sweepsmith.inuse import InUseChecker, normalize_open_path, under_open
 from sweepsmith.model import ActionKind, ActionSpec, Cls, Item, ScanContext, Verdict
-from sweepsmith.run import DisallowedCommandError, Runner, is_allowed_argv
+from sweepsmith.run import DisallowedCommandError, Runner, RunResult, is_allowed_argv
 
 
 class TestRunAllowlist(helpers.SandboxTestCase):
@@ -114,9 +114,48 @@ class TestInUse(helpers.SandboxTestCase):
                 calls += 1
                 return super().run(argv, timeout=timeout, cwd=cwd)
 
-        runner = CountingRunner(timeout=2.0, env={**self.env, "FAKE_LSOF_OPEN_FILE": str(open_file)})
+        runner = CountingRunner(timeout=30.0, env={**self.env, "FAKE_LSOF_OPEN_FILE": str(open_file)})
         checker = InUseChecker(runner)
 
+        s1 = checker.check(target_dir)
+        s2 = checker.check(self.work_dir / "other")
+        self.assertEqual(calls, 1)
+        self.assertTrue(s1.in_use, s1.reason)
+        self.assertFalse(s1.unsure)
+        self.assertFalse(s2.in_use)
+        self.assertFalse(s2.unsure)
+
+        failing_runner = Runner(timeout=30.0, env={**self.env, "FAKE_LSOF_EXIT": "1"})
+        failing_checker = InUseChecker(failing_runner)
+        s_fail = failing_checker.check(target_dir)
+        self.assertTrue(s_fail.unsure)
+        self.assertIn("lsof", s_fail.reason)
+
+    def test_inuse_injectable_fake_runner_and_slow_lsof_deterministic(self) -> None:
+        target_dir = self.work_dir / "proj" / "node_modules"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        test_case = self
+        calls = 0
+
+        class FakeLsofRunner(Runner):
+            def __init__(self) -> None:
+                super().__init__(timeout=30.0, env=test_case.env)
+
+            def run(self, argv, *, timeout=None, cwd=None):
+                nonlocal calls
+                calls += 1
+                test_case.assertTrue(is_allowed_argv(argv))
+                test_case.assertEqual(list(argv), ["lsof", "-nP", "-F", "n"])
+                return RunResult(
+                    argv=tuple(argv),
+                    returncode=0,
+                    stdout=f"p1234\nn{target_dir}/pkg/index.js\n",
+                    stderr="",
+                    ok=True,
+                    unsure=False,
+                )
+
+        checker = InUseChecker(FakeLsofRunner())
         s1 = checker.check(target_dir)
         s2 = checker.check(self.work_dir / "other")
         self.assertEqual(calls, 1)
@@ -125,11 +164,39 @@ class TestInUse(helpers.SandboxTestCase):
         self.assertFalse(s2.in_use)
         self.assertFalse(s2.unsure)
 
-        failing_runner = Runner(timeout=2.0, env={**self.env, "FAKE_LSOF_EXIT": "1"})
-        failing_checker = InUseChecker(failing_runner)
-        s_fail = failing_checker.check(target_dir)
-        self.assertTrue(s_fail.unsure)
-        self.assertIn("lsof", s_fail.reason)
+        class TimedOutLsofRunner(Runner):
+            def __init__(self) -> None:
+                super().__init__(timeout=30.0, env=test_case.env)
+
+            def run(self, argv, *, timeout=None, cwd=None):
+                return RunResult(
+                    argv=tuple(argv),
+                    returncode=None,
+                    stdout="",
+                    stderr="",
+                    ok=False,
+                    unsure=True,
+                    reason="lsof timed out after 2s",
+                )
+
+        s_timeout = InUseChecker(TimedOutLsofRunner()).check(target_dir)
+        self.assertFalse(s_timeout.in_use)
+        self.assertTrue(s_timeout.unsure)
+        self.assertIn("timed out", s_timeout.reason)
+
+        open_file = self.tmp / "open-slow.txt"
+        open_file.write_text(f"{target_dir}/pkg/index.js\n", encoding="utf-8")
+        slow_runner = Runner(
+            timeout=30.0,
+            env={
+                **self.env,
+                "FAKE_LSOF_OPEN_FILE": str(open_file),
+                "FAKE_LSOF_SLEEP": "0.25",
+            },
+        )
+        s_slow = InUseChecker(slow_runner).check(target_dir)
+        self.assertTrue(s_slow.in_use, s_slow.reason)
+        self.assertFalse(s_slow.unsure)
 
 
 class TestEngine(helpers.SandboxTestCase):
