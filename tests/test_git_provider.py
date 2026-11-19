@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import time
 import unittest
 from pathlib import Path
 
@@ -23,7 +24,7 @@ from sweepsmith.model import ActionKind, Cls, ScanContext, Verdict
 from sweepsmith.providers.git import GitProvider
 from sweepsmith.report import build_report, format_json, format_text
 from sweepsmith.rules import load_default_rules, load_rules_text
-from sweepsmith.run import Runner, is_allowed_argv
+from sweepsmith.run import Runner, RunResult, is_allowed_argv
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -37,11 +38,12 @@ class TestGitProvider(helpers.SandboxTestCase):
         rules: tuple[object, ...] | None = None,
         env: dict[str, str] | None = None,
         real_mode: bool = False,
-        timeout: float = 5.0,
+        timeout: float = 30.0,
+        runner: Runner | None = None,
     ):
         run_env = self.env if env is None else env
-        runner = Runner(timeout=timeout, env=run_env)
-        inuse = InUseChecker(runner)
+        active_runner = Runner(timeout=timeout, env=run_env) if runner is None else runner
+        inuse = InUseChecker(active_runner)
         if rules is None:
             loaded = load_default_rules()
             self.assertEqual(loaded.errors, ())
@@ -53,7 +55,7 @@ class TestGitProvider(helpers.SandboxTestCase):
             roots=roots,
             rules=active_rules,
             machine=machine or MachineConfig(),
-            runner=runner,
+            runner=active_runner,
             inuse=inuse,
             now=self.now,
             home=self.home,
@@ -326,7 +328,7 @@ rebuild = "make data"
         self.assertEqual(len(wt_items), 1)
         item = wt_items[0]
 
-        self.assertEqual(item.verdict, Verdict.CANDIDATE)
+        self.assertEqual(item.verdict, Verdict.CANDIDATE, item.verdict_label)
         self.assertEqual(item.cls, Cls.REGENERABLE)
         self.assertEqual(item.category, "worktrees")
         self.assertEqual(item.action.kind, "to Trash")
@@ -362,6 +364,105 @@ rebuild = "make data"
         self.assertTrue(wt_payload["state_flags"]["clean"])
         text_report = format_text(report)
         self.assertIn("worktrees", text_report)
+
+    def test_g3_injectable_timeout_and_slow_runner_deterministic_candidate(self) -> None:
+        scan_root = self.work_dir / "g3-det-root"
+        fake = fakegit.create_fake_repo(
+            self.tmp / "repos",
+            "repo-g3-det",
+            home=self.home,
+            base_env=self.env,
+            repo_parent=scan_root,
+        )
+
+        wt = fake.add_worktree(self.work_dir / "wt-det", new_branch="feat-det")
+        fake.commit_file("index.js", "console.log(1);\n", cwd=wt)
+        fake.push("feat-det", cwd=wt)
+        fake.merge_into_main_and_push("feat-det")
+
+        (wt / "node_modules" / "pkg").mkdir(parents=True)
+        (wt / "node_modules" / "pkg" / "index.js").write_text(
+            "module.exports = 1;\n", encoding="utf-8"
+        )
+        (wt / ".venv" / "bin").mkdir(parents=True)
+        (wt / ".venv" / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+        fake.set_age_hours(wt, 30.0, now=self.now)
+
+        slow_env = {**self.env, "FAKE_LSOF_SLEEP": "0.3", "FAKE_DU_SLEEP": "0.3"}
+
+        # 1. Short timeout reproduces the flake as keep (unsure: ... timed out ...)
+        items_timeout, _ = self._scan(
+            roots=(scan_root, self.work_dir),
+            env=slow_env,
+            timeout=0.05,
+        )
+        wt_timeout = next(
+            (it for it in items_timeout if it.kind == "worktree" and it.path == str(wt)),
+            next(it for it in items_timeout if it.kind == "worktree"),
+        )
+        self.assertEqual(wt_timeout.verdict, Verdict.KEEP)
+        self.assertTrue(wt_timeout.reason.startswith("unsure: "), wt_timeout.reason)
+        self.assertIn("timed out", wt_timeout.reason)
+
+        # 2. Slow-but-successful runner with generous custom timeout still yields CANDIDATE
+        recorded: dict[tuple[str, ...], RunResult] = {}
+
+        class SlowRecordingRunner(Runner):
+            def __init__(self) -> None:
+                super().__init__(timeout=45.0, env=slow_env)
+                self.timeouts: list[float] = []
+
+            def run(self, argv, *, timeout=None, cwd=None):
+                effective_timeout = self.timeout if timeout is None else timeout
+                self.timeouts.append(effective_timeout)
+                time.sleep(0.02)
+                res = super().run(argv, timeout=timeout, cwd=cwd)
+                recorded[tuple(argv)] = res
+                return res
+
+        slow_runner = SlowRecordingRunner()
+        items_slow, _ = self._scan(
+            roots=(scan_root, self.work_dir),
+            env=slow_env,
+            runner=slow_runner,
+        )
+        self.assertTrue(slow_runner.timeouts)
+        self.assertTrue(all(t == 45.0 for t in slow_runner.timeouts))
+        wt_slow = next(it for it in items_slow if it.kind == "worktree" and it.path == str(wt))
+        self.assertEqual(wt_slow.verdict, Verdict.CANDIDATE, wt_slow.verdict_label)
+        self.assertEqual(wt_slow.cls, Cls.REGENERABLE)
+        self.assertEqual(wt_slow.action.kind, "to Trash")
+        self.assertEqual(
+            wt_slow.trash_first,
+            (str(wt / ".venv"), str(wt / "node_modules")),
+        )
+
+        # 3. Injected deterministic fake runner yields identical CANDIDATE payloads across runs
+        test_case = self
+
+        class CannedRunner(Runner):
+            def __init__(self) -> None:
+                super().__init__(timeout=45.0, env=slow_env)
+
+            def run(self, argv, *, timeout=None, cwd=None):
+                test_case.assertTrue(is_allowed_argv(argv))
+                key = tuple(argv)
+                test_case.assertIn(key, recorded)
+                return recorded[key]
+
+        expected_dict = wt_slow.to_dict()
+        for _ in range(5):
+            items_canned, _ = self._scan(
+                roots=(scan_root, self.work_dir),
+                env=slow_env,
+                runner=CannedRunner(),
+            )
+            wt_canned = next(
+                it for it in items_canned if it.kind == "worktree" and it.path == str(wt)
+            )
+            self.assertEqual(wt_canned.verdict, Verdict.CANDIDATE, wt_canned.verdict_label)
+            self.assertEqual(wt_canned.action.kind, "to Trash")
+            self.assertEqual(wt_canned.to_dict(), expected_dict)
 
     def test_g4_scan_preserves_index_mtime_and_every_file_mtime(self) -> None:
         scan_root = self.work_dir / "g4-root"
