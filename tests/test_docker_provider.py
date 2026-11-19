@@ -20,7 +20,7 @@ from sweepsmith.inuse import InUseChecker
 from sweepsmith.model import ActionKind, ActionSpec, Cls, ScanContext, Verdict
 from sweepsmith.providers.docker import DockerProvider
 from sweepsmith.report import build_report, format_json, format_text
-from sweepsmith.run import Runner, is_allowed_argv
+from sweepsmith.run import DEFAULT_TIMEOUT_SECONDS, Runner, is_allowed_argv
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_ROOT = REPO_ROOT / "src"
@@ -35,7 +35,9 @@ class TestDockerProvider(helpers.SandboxTestCase):
     def setUp(self) -> None:
         super().setUp()
         self.docker_bin = self.bin_dir / "docker"
-        shutil.copy2(FIXTURES_DIR / "fake-docker", self.docker_bin)
+        fixture_lines = (FIXTURES_DIR / "fake-docker").read_text(encoding="utf-8").splitlines(keepends=True)
+        fixture_lines[0] = f"#!{sys.executable}\n"
+        self.docker_bin.write_text("".join(fixture_lines), encoding="utf-8")
         self.docker_bin.chmod(0o755)
         self.state_file = self.tmp / "docker-state.json"
         self.log_file = self.tmp / "docker-argv.log"
@@ -50,7 +52,7 @@ class TestDockerProvider(helpers.SandboxTestCase):
         extra_env: dict[str, str] | None = None,
         owner: str | None = None,
         item: str | None = None,
-        timeout: float = 2.0,
+        timeout: float = DEFAULT_TIMEOUT_SECONDS,
         use_scan_all: bool = False,
         home: Path | None = None,
     ):
@@ -442,7 +444,7 @@ class TestDockerProvider(helpers.SandboxTestCase):
         # 3. Timeout on docker CLI
         items_timeout, _, _ = self._scan_docker(
             state={},
-            extra_env={"FAKE_DOCKER_SLEEP": "1.2"},
+            extra_env={"FAKE_DOCKER_SLEEP": "0.5"},
             timeout=0.1,
         )
         self.assertTrue(any(it.reason.startswith("unsure: ") for it in items_timeout))

@@ -21,7 +21,7 @@ from sweepsmith.inuse import InUseChecker
 from sweepsmith.model import ActionKind, ActionSpec, Cls, ScanContext, Verdict
 from sweepsmith.providers.models import ModelsProvider
 from sweepsmith.report import build_report, format_text
-from sweepsmith.run import Runner, is_allowed_argv
+from sweepsmith.run import DEFAULT_TIMEOUT_SECONDS, Runner, is_allowed_argv
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_ROOT = REPO_ROOT / "src"
@@ -36,7 +36,9 @@ class TestModelsProvider(helpers.SandboxTestCase):
     def setUp(self) -> None:
         super().setUp()
         self.ollama_bin = self.bin_dir / "ollama"
-        shutil.copy2(FIXTURES_DIR / "fake-ollama", self.ollama_bin)
+        fixture_lines = (FIXTURES_DIR / "fake-ollama").read_text(encoding="utf-8").splitlines(keepends=True)
+        fixture_lines[0] = f"#!{sys.executable}\n"
+        self.ollama_bin.write_text("".join(fixture_lines), encoding="utf-8")
         self.ollama_bin.chmod(0o755)
         self.ollama_state_file = self.tmp / "ollama-state.json"
         self.ollama_log_file = self.tmp / "ollama-argv.log"
@@ -60,7 +62,7 @@ class TestModelsProvider(helpers.SandboxTestCase):
         ollama_models: list[dict] | None = None,
         machine: MachineConfig | None = None,
         extra_env: dict[str, str] | None = None,
-        timeout: float = 2.0,
+        timeout: float = DEFAULT_TIMEOUT_SECONDS,
         use_scan_all: bool = False,
     ):
         if ollama_models is not None:
@@ -277,7 +279,7 @@ class TestModelsProvider(helpers.SandboxTestCase):
         # 3. Timeout on ollama list -> unsure item
         items_timeout, _, _ = self._scan_models(
             roots=(scan_root,),
-            extra_env={"FAKE_OLLAMA_SLEEP": "1.2"},
+            extra_env={"FAKE_OLLAMA_SLEEP": "0.5"},
             timeout=0.1,
         )
         by_path_to = {it.path: it for it in items_timeout}
@@ -290,7 +292,7 @@ class TestModelsProvider(helpers.SandboxTestCase):
         self.write_sized_file(hf_model / "blobs" / "b1", 1024, age_days=10)
         items_hf_to, _, _ = self._scan_models(
             roots=(scan_root,),
-            extra_env={"FAKE_DU_SLEEP": "1.2"},
+            extra_env={"FAKE_DU_SLEEP": "0.5"},
             timeout=0.1,
         )
         by_path_hf = {it.path: it for it in items_hf_to}
