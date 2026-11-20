@@ -46,16 +46,40 @@ Every bucket under `totals_by_category` (`deps/build`, `caches`, `temp`, `logs`,
 |---|---|---|
 | `id` | `string` | Deterministic 16-hex-character identifier derived from provider, kind, and path/reference. |
 | `provider` | `string` | Provider name that discovered the item (for example `"fs"`). |
-| `kind` | `string` | Granular kind (for example `"deps"`, `"build"`, `"caches"`, `"temp"`, `"scratch"`, `"logs"`, `"symlink"`, `"other"`). |
+| `kind` | `string` | Granular kind (for example `"deps"`, `"build"`, `"caches"`, `"temp"`, `"scratch"`, `"logs"`, `"symlink"`, `"orphan"`, `"runaway"`, `"dev-server"`, `"other"`). |
 | `category` | `string` | Report category (`"deps/build"`, `"caches"`, `"temp"`, `"logs"`, `"worktrees"`, `"docker"`, `"models"`, `"other"`). |
 | `path` | `string` | Filesystem path or provider object reference. |
 | `size_bytes` | `integer` | Measured size in bytes (`0` when unmeasured, unsure, or unfollowed symlink). |
 | `age_days` | `number` | Age in days computed from the newest mtime of the item and any required marker files. |
-| `owner` | `string \| null` | Configured owner name (from `machine.toml` `temp_prefixes` or `.sweepsmith.toml`), or `null`. |
+| `owner` | `string \| null` | Configured owner name (from `machine.toml` `temp_prefixes`, `.sweepsmith.toml`, or job/worktree ownership proof), or `null`. |
 | `cls` | `string` | Safety class: `"regenerable"`, `"authored"`, `"foreign"`, or `"unknown"`. |
 | `verdict` | `string` | Engine decision: `"candidate"` or `"keep"`. |
 | `verdict_label` | `string` | Combined display verdict, e.g. `"keep (unsure: lsof exited with status 1)"`. |
 | `reason` | `string` | Explanation for the verdict (for example `"stale and unused"`, `"kept by .sweepsmith.toml"`, or `"unsure: ..."`). |
 | `rule_id` | `string \| null` | Matching rule `id`, or `null` for prefix/repo-output/symlink items. |
 | `action` | `object` | Planned action descriptor: `{"kind": "rmtree" \| "command" \| "quarantine" \| "report", "argv": [...]}`. |
-| `undo` | `string` | Recovery or rebuild hint (for example `"npm ci"`). |
+| `undo` | `string` | Recovery or rebuild hint (for example `"npm ci"` or `"cannot be undone; confirm required"`). |
+| `process` | `object` (optional) | Present on `provider = "processes"` findings; carries exact identity and runtime metrics re-checked by `sweepsmith stop-process`. |
+
+## Process item extension (`items[].process`)
+
+Items emitted by `provider = "processes"` use `cls = "unknown"`, `category = "other"`, `kind` in `{"orphan", "runaway", "dev-server"}`, `path = "//process/<pid>"`, `size_bytes = rss_kb * 1024`, and `undo = "cannot be undone; confirm required"`. Candidate items carry `action = {"kind": "command", "argv": ["sweepsmith", "stop-process", "--pid", "<pid>"]}`; non-candidates carry `{"kind": "report", "argv": []}`.
+
+| Key | Type | Description |
+|---|---|---|
+| `pid` | `integer` | Process identifier (`> 1`). |
+| `ppid` | `integer` | Parent process identifier (`1` for reparented orphans). |
+| `start` | `string` | Exact start timestamp from `ps -o lstart=` (re-checked before `stop-process` signals). |
+| `elapsed_s` | `number` | Process wall-clock age in seconds. |
+| `cpu_pct` | `number` | Lifetime CPU percentage (`100 * cputime / elapsed`). |
+| `cpu_now_pct` | `number \| null` | Sampled CPU percentage across the two-pass window, or `null` when not sampled. |
+| `rss_kb` | `integer` | Resident set size in KiB. |
+| `tty` | `string` | Controlling terminal (`"??"` when detached). |
+| `command` | `string` | Redacted command line (no environment variables; secret tokens replaced with `<redacted>`). |
+| `command_short` | `string` | Shortened redacted command line for human display. |
+| `cwd` | `string \| null` | Working directory from `lsof -d cwd`, or `null` if unavailable. |
+| `ports` | `array[integer]` | Sorted listening TCP ports from `lsof -iTCP -sTCP:LISTEN`. |
+| `kind` | `string` | Primary process finding kind: `"orphan"`, `"runaway"`, or `"dev-server"`. |
+| `owner` | `string \| null` | Proven owner label (`"job <id>"`, `"launchd <label>"`, `"worktree <name>"`, `"project <name>"`, `"session <id>"`), or `null`. |
+| `owner_state` | `string` | Ownership state: `"running"`, `"finished"`, `"removed"`, `"exists"`, `"unsure"`, or `"unknown"`. |
+| `flags` | `array[string]` | State flags from `{"orphan", "runaway", "idle-dev-server", "owned-running", "unknown-owner", "recent"}`. |
