@@ -5,13 +5,22 @@ from __future__ import annotations
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import re
 import subprocess
 from typing import Mapping, Sequence
 
 
 DEFAULT_TIMEOUT_SECONDS = 10.0
 
-_ALLOWED_COMMANDS = frozenset({"git", "docker", "lsof", "du", "df", "ollama", "mo"})
+_ALLOWED_COMMANDS = frozenset(
+    {"git", "docker", "lsof", "du", "df", "ollama", "mo", "ps", "launchctl"}
+)
+# `ps` is allowed only with plain selection flags, an `-o` column list and a pid list.
+# `-E` and `e` (environment display) are never allowed: process environments stay unread.
+_PS_PLAIN_FLAGS = frozenset({"-ww", "-w", "-ax", "-xa", "-A", "-a", "-x"})
+_PS_FORMAT_FLAGS = frozenset({"-o", "-axo", "-xao", "-Ao"})
+_PS_FORMAT_RE = re.compile(r"^[A-Za-z%_]+=?(,[A-Za-z%_]+=?)*$")
+_PS_PIDLIST_RE = re.compile(r"^[0-9]+(,[0-9]+)*$")
 _GIT_BRANCH_FORBIDDEN_SHORT = frozenset("dDmMcCf")
 _GIT_BRANCH_FORBIDDEN_LONG = frozenset(
     {
@@ -130,6 +139,27 @@ def _is_allowed_mo(args: Sequence[str]) -> bool:
     return False
 
 
+def _is_allowed_ps(args: Sequence[str]) -> bool:
+    idx = 0
+    seen_format = False
+    while idx < len(args):
+        arg = args[idx]
+        if arg in _PS_PLAIN_FLAGS:
+            idx += 1
+        elif arg in _PS_FORMAT_FLAGS:
+            if idx + 1 >= len(args) or not _PS_FORMAT_RE.match(args[idx + 1]):
+                return False
+            seen_format = True
+            idx += 2
+        elif arg == "-p":
+            if idx + 1 >= len(args) or not _PS_PIDLIST_RE.match(args[idx + 1]):
+                return False
+            idx += 2
+        else:
+            return False
+    return seen_format
+
+
 def is_allowed_argv(argv: Sequence[str]) -> bool:
     """Return True if argv matches the strict read-only subprocess allowlist."""
     if not argv or not all(isinstance(part, str) and part and "\x00" not in part for part in argv):
@@ -158,6 +188,10 @@ def is_allowed_argv(argv: Sequence[str]) -> bool:
         return rest == ["list"]
     if cmd == "mo":
         return _is_allowed_mo(rest)
+    if cmd == "ps":
+        return _is_allowed_ps(rest)
+    if cmd == "launchctl":
+        return rest == ["list"]
     return False
 
 

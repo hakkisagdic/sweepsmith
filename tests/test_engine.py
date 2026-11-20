@@ -119,7 +119,7 @@ class TestInUse(helpers.SandboxTestCase):
 
         s1 = checker.check(target_dir)
         s2 = checker.check(self.work_dir / "other")
-        self.assertEqual(calls, 1)
+        self.assertEqual(calls, 3)
         self.assertTrue(s1.in_use, s1.reason)
         self.assertFalse(s1.unsure)
         self.assertFalse(s2.in_use)
@@ -136,6 +136,11 @@ class TestInUse(helpers.SandboxTestCase):
         target_dir.mkdir(parents=True, exist_ok=True)
         test_case = self
         calls = 0
+        expected_argvs = [
+            ["lsof", "-nP", "-F", "n"],
+            ["ps", "-ww", "-ax", "-o", "pid=,command="],
+            ["lsof", "-a", "-d", "cwd", "-Fpn"],
+        ]
 
         class FakeLsofRunner(Runner):
             def __init__(self) -> None:
@@ -143,13 +148,14 @@ class TestInUse(helpers.SandboxTestCase):
 
             def run(self, argv, *, timeout=None, cwd=None):
                 nonlocal calls
-                calls += 1
                 test_case.assertTrue(is_allowed_argv(argv))
-                test_case.assertEqual(list(argv), ["lsof", "-nP", "-F", "n"])
+                test_case.assertEqual(list(argv), expected_argvs[calls])
+                calls += 1
+                stdout = f"p1234\nn{target_dir}/pkg/index.js\n" if calls == 1 else ""
                 return RunResult(
                     argv=tuple(argv),
                     returncode=0,
-                    stdout=f"p1234\nn{target_dir}/pkg/index.js\n",
+                    stdout=stdout,
                     stderr="",
                     ok=True,
                     unsure=False,
@@ -158,7 +164,7 @@ class TestInUse(helpers.SandboxTestCase):
         checker = InUseChecker(FakeLsofRunner())
         s1 = checker.check(target_dir)
         s2 = checker.check(self.work_dir / "other")
-        self.assertEqual(calls, 1)
+        self.assertEqual(calls, 3)
         self.assertTrue(s1.in_use)
         self.assertFalse(s1.unsure)
         self.assertFalse(s2.in_use)
