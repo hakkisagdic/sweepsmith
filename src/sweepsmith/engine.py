@@ -259,7 +259,7 @@ def evaluate_fs_candidate(
         if status.unsure:
             return make_keep(f"unsure: {status.reason}")
         if status.in_use:
-            return make_keep("in use")
+            return make_keep(f"in use: {status.reason}" if status.reason else "in use")
 
     if size_unsure_reason is not None or size_bytes is None:
         reason = size_unsure_reason or "size unknown"

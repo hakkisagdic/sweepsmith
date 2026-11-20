@@ -1,19 +1,48 @@
-"""Single-pass cached open-file detection via lsof."""
+"""Single-pass cached in-use detection via open files (`lsof`) and process cwd/command (`ps`, `lsof`)."""
 
 from __future__ import annotations
 
-from bisect import bisect_left
-from dataclasses import dataclass
 import os
+import re
+import tempfile
+from bisect import bisect_left
+from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
 
 from sweepsmith.run import Runner
+
+PS_INUSE_ARGV = ("ps", "-ww", "-ax", "-o", "pid=,command=")
+LSOF_CWD_ARGV = ("lsof", "-a", "-d", "cwd", "-Fpn")
+
+_BROAD_CONTAINERS = frozenset(
+    {
+        "/",
+        "/Users",
+        "/home",
+        "/tmp",
+        "/var",
+        "/var/tmp",
+        "/var/folders",
+        "/opt",
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/System",
+        "/Library",
+        "/Applications",
+        "/Volumes",
+        "/cores",
+        "/dev",
+        "/etc",
+    }
+)
+_MACOS_VAR_FOLDERS_RE = re.compile(r"^/var/folders/[^/]+/[^/]+(?:/[TC0])?$")
 
 
 @dataclass(frozen=True)
 class InUseStatus:
-    """Result of checking whether a path or any descendant is currently open."""
+    """Result of checking whether a path is currently open or used by a running process."""
 
     in_use: bool
     unsure: bool
@@ -29,7 +58,7 @@ def normalize_open_path(raw: Path | str) -> str:
     if norm == "/private":
         return "/"
     if norm.startswith("/private/"):
-        return norm[len("/private"):]
+        return norm[len("/private") :]
     return norm
 
 
@@ -48,27 +77,123 @@ def under_open(target: Path | str, open_paths: Iterable[str]) -> bool:
     return False
 
 
-class InUseChecker:
-    """Runs at most one `lsof -nP -F n` pass per scan and caches the open-path index."""
+def _extract_command_paths(command: str) -> list[str]:
+    """Extract normalized absolute paths from a process command line (never reads env)."""
+    paths: list[str] = []
+    for raw_tok in command.split():
+        tok = raw_tok.strip("\"'")
+        candidates: list[str] = []
+        if tok.startswith("/") and not tok.startswith("//"):
+            candidates.append(tok)
+        elif "=" in tok:
+            rhs = tok.split("=", 1)[1].strip("\"'")
+            if rhs.startswith("/") and not rhs.startswith("//"):
+                candidates.append(rhs)
+        for cand in candidates:
+            norm = normalize_open_path(cand)
+            if norm and norm != "/":
+                paths.append(norm)
+    return paths
 
-    def __init__(self, runner: Runner) -> None:
+
+def _parse_ps_commands(stdout: str, *, skip_pid: int) -> list[tuple[int, list[str]]]:
+    rows: list[tuple[int, list[str]]] = []
+    for line in stdout.splitlines():
+        parts = line.strip().split(None, 1)
+        if not parts or not parts[0].isdigit():
+            continue
+        pid = int(parts[0])
+        if pid == skip_pid:
+            continue
+        cmd = parts[1] if len(parts) > 1 else ""
+        cmd_paths = _extract_command_paths(cmd)
+        if cmd_paths:
+            rows.append((pid, cmd_paths))
+    return rows
+
+
+def _parse_lsof_cwds(stdout: str, *, skip_pid: int) -> list[tuple[int, str]]:
+    rows: list[tuple[int, str]] = []
+    seen_pids: set[int] = set()
+    pid: int | None = None
+    for line in stdout.splitlines():
+        if line.startswith("p") and line[1:].isdigit():
+            pid = int(line[1:])
+        elif line.startswith("n/") and pid is not None and pid != skip_pid and pid not in seen_pids:
+            norm = normalize_open_path(line[1:])
+            if norm:
+                seen_pids.add(pid)
+                rows.append((pid, norm))
+    return rows
+
+
+class InUseChecker:
+    """Runs one cached pass (`lsof` open files, `ps` commands, `lsof` cwds) per scan."""
+
+    def __init__(
+        self,
+        runner: Runner,
+        *,
+        home: Path | None = None,
+        roots: Iterable[Path] = (),
+        self_pid: int | None = None,
+    ) -> None:
         self._runner = runner
+        self._self_pid = os.getpid() if self_pid is None else self_pid
+        self._extra_broad: set[str] = {
+            normalize_open_path(tempfile.gettempdir()),
+            normalize_open_path(home if home is not None else Path.home()),
+        }
+        runner_env = getattr(runner, "env", None)
+        if isinstance(runner_env, dict):
+            for env_key in ("HOME", "SWEEPSMITH_HOME", "TMPDIR"):
+                val = runner_env.get(env_key, "")
+                if val.startswith("/"):
+                    self._extra_broad.add(normalize_open_path(val))
+        for root in roots:
+            norm_root = normalize_open_path(root)
+            if norm_root:
+                self._extra_broad.add(norm_root)
+
         self._loaded = False
         self._unsure_reason: str = ""
         self._open_set: set[str] = set()
         self._open_sorted: list[str] = []
+        self._proc_uses: list[tuple[str, int, str, bool]] = []
+
+    def _is_broad_container(self, norm_path: str) -> bool:
+        if norm_path in _BROAD_CONTAINERS or norm_path in self._extra_broad:
+            return True
+        return bool(_MACOS_VAR_FOLDERS_RE.match(norm_path))
 
     def _ensure_loaded(self) -> None:
         if self._loaded:
             return
         self._loaded = True
+
         res = self._runner.run(["lsof", "-nP", "-F", "n"])
         if not res.ok:
             self._unsure_reason = res.reason or "lsof failed"
             return
 
+        ps_res = self._runner.run(PS_INUSE_ARGV)
+        if not ps_res.ok:
+            self._unsure_reason = ps_res.reason or "ps failed"
+            return
+
+        cwd_res = self._runner.run(LSOF_CWD_ARGV)
+        if not cwd_res.ok:
+            self._unsure_reason = cwd_res.reason or "lsof cwd failed"
+            return
+
         paths: set[str] = set()
+        cur_pid: int | None = None
         for line in res.stdout.splitlines():
+            if line.startswith("p") and line[1:].isdigit():
+                cur_pid = int(line[1:])
+                continue
+            if cur_pid == self._self_pid:
+                continue
             if not line.startswith("n") or len(line) <= 1:
                 continue
             raw_path = line[1:]
@@ -80,8 +205,26 @@ class InUseChecker:
         self._open_set = paths
         self._open_sorted = sorted(paths)
 
+        seen_uses: set[tuple[str, str]] = set()
+        uses: list[tuple[str, int, str, bool]] = []
+        for pid, cwd_path in sorted(_parse_lsof_cwds(cwd_res.stdout, skip_pid=self._self_pid)):
+            key = (cwd_path, "cwd")
+            if key not in seen_uses:
+                seen_uses.add(key)
+                uses.append((cwd_path, pid, "cwd", not self._is_broad_container(cwd_path)))
+
+        for pid, cmd_paths in sorted(_parse_ps_commands(ps_res.stdout, skip_pid=self._self_pid)):
+            for cmd_path in cmd_paths:
+                key = (cmd_path, "command line")
+                if key not in seen_uses:
+                    seen_uses.add(key)
+                    uses.append(
+                        (cmd_path, pid, "command line", not self._is_broad_container(cmd_path))
+                    )
+        self._proc_uses = uses
+
     def check(self, target: Path | str) -> InUseStatus:
-        """Check whether target or anything underneath it is open in the cached lsof pass."""
+        """Check whether target, an ancestor, or a descendant is open or used by a process."""
         self._ensure_loaded()
         if self._unsure_reason:
             return InUseStatus(in_use=False, unsure=True, reason=self._unsure_reason)
@@ -90,10 +233,24 @@ class InUseChecker:
         if not norm_target:
             return InUseStatus(in_use=False, unsure=False)
 
+        prefix = "/" if norm_target == "/" else norm_target + "/"
+        for proc_path, pid, source, allow_descendants in self._proc_uses:
+            if proc_path == norm_target or proc_path.startswith(prefix):
+                return InUseStatus(
+                    in_use=True,
+                    unsure=False,
+                    reason=f"used by running process {pid} ({source})",
+                )
+            if allow_descendants and norm_target.startswith(proc_path + "/"):
+                return InUseStatus(
+                    in_use=True,
+                    unsure=False,
+                    reason=f"used by running process {pid} ({source})",
+                )
+
         if norm_target in self._open_set:
             return InUseStatus(in_use=True, unsure=False, reason="open handle on path")
 
-        prefix = "/" if norm_target == "/" else norm_target + "/"
         idx = bisect_left(self._open_sorted, prefix)
         if idx < len(self._open_sorted) and self._open_sorted[idx].startswith(prefix):
             return InUseStatus(in_use=True, unsure=False, reason="open handle under path")
@@ -102,6 +259,8 @@ class InUseChecker:
 
 
 __all__ = [
+    "LSOF_CWD_ARGV",
+    "PS_INUSE_ARGV",
     "InUseChecker",
     "InUseStatus",
     "normalize_open_path",

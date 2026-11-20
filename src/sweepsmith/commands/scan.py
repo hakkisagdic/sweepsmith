@@ -68,7 +68,7 @@ def run_scan(args: argparse.Namespace) -> int:
         roots = (Path.cwd(),)
 
     runner = Runner()
-    inuse = InUseChecker(runner)
+    inuse = InUseChecker(runner, home=home, roots=roots)
     now = time.time()
     ctx = ScanContext(
         roots=roots,

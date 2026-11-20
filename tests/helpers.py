@@ -118,6 +118,44 @@ sys.exit(0)
 """
 
 
+_FAKE_PS_SCRIPT = """#!{python}
+import os
+import sys
+
+stderr_msg = os.environ.get("FAKE_PS_STDERR", "")
+if stderr_msg:
+    sys.stderr.write(stderr_msg + "\\n")
+
+exit_raw = os.environ.get("FAKE_PS_EXIT", "0").strip()
+exit_code = int(exit_raw) if exit_raw else 0
+if exit_code != 0:
+    sys.exit(exit_code)
+
+ps_file = os.environ.get("FAKE_PS_FILE", "").strip()
+if ps_file and os.path.exists(ps_file):
+    with open(ps_file, "r", encoding="utf-8") as fh:
+        sys.stdout.write(fh.read())
+
+inline = os.environ.get("FAKE_PS_OUTPUT", "")
+if inline:
+    sys.stdout.write(inline)
+sys.exit(0)
+"""
+
+
+_FAKE_LAUNCHCTL_SCRIPT = """#!{python}
+import os
+import sys
+
+exit_raw = os.environ.get("FAKE_LAUNCHCTL_EXIT", "0").strip()
+exit_code = int(exit_raw) if exit_raw else 0
+if exit_code != 0:
+    sys.exit(exit_code)
+sys.stdout.write("PID\\tStatus\\tLabel\\n")
+sys.exit(0)
+"""
+
+
 def _write_executable(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8")
     path.chmod(0o755)
@@ -171,6 +209,8 @@ class SandboxTestCase(unittest.TestCase):
         _write_executable(self.bin_dir / "lsof", _FAKE_LSOF_SCRIPT.format(python=py))
         _write_executable(self.bin_dir / "du", _FAKE_DU_SCRIPT.format(python=py))
         _write_executable(self.bin_dir / "df", _FAKE_DF_SCRIPT.format(python=py))
+        _write_executable(self.bin_dir / "ps", _FAKE_PS_SCRIPT.format(python=py))
+        _write_executable(self.bin_dir / "launchctl", _FAKE_LAUNCHCTL_SCRIPT.format(python=py))
 
         self.now = time.time()
         self.env: dict[str, str] = {
