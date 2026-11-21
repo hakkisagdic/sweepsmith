@@ -541,6 +541,110 @@ rebuild = "cargo build"
             self.assertEqual(stray_item.verdict, Verdict.KEEP)
             self.assertIn("missing marker", stray_item.reason)
 
+    def test_dotnet_bin_obj_cli_scan_json_candidates(self) -> None:
+        sb = self.work_dir / "dotnet-sb"
+
+        proj_a = sb / "proj-a"
+        self.write_sized_file(proj_a / "App.csproj", 64, age_days=10)
+        self.write_sized_file(proj_a / "bin" / "Debug" / "x.dll", 4096, age_days=10)
+        self.write_sized_file(proj_a / "obj" / "Debug" / "x.o", 4096, age_days=10)
+        self.write_sized_file(proj_a / ".vs" / "settings.json", 128, age_days=10)
+        self.set_tree_age(proj_a, 10)
+
+        proj_fs = sb / "proj-fs"
+        self.write_sized_file(proj_fs / "Lib.fsproj", 64, age_days=10)
+        self.write_sized_file(proj_fs / "bin" / "Release" / "lib.dll", 4096, age_days=10)
+        self.set_tree_age(proj_fs, 10)
+
+        proj_vb = sb / "proj-vb"
+        self.write_sized_file(proj_vb / "Mod.vbproj", 64, age_days=10)
+        self.write_sized_file(proj_vb / "obj" / "Debug" / "mod.o", 4096, age_days=10)
+        self.set_tree_age(proj_vb, 10)
+
+        proj_fresh = sb / "proj-fresh"
+        self.write_sized_file(proj_fresh / "Fresh.csproj", 64, age_days=2)
+        self.write_sized_file(proj_fresh / "bin" / "Debug" / "f.dll", 4096, age_days=2)
+        self.set_tree_age(proj_fresh, 2)
+
+        payload = self._run_scan_json_cli(sb)
+        for warning in payload["warnings"]:
+            self.assertNotIn("default.toml", warning)
+
+        by_path = {it["path"]: it for it in payload["items"]}
+        for target in (
+            proj_a / "bin",
+            proj_a / "obj",
+            proj_fs / "bin",
+            proj_vb / "obj",
+        ):
+            self.assertIn(str(target), by_path)
+            item = by_path[str(target)]
+            self.assertEqual(item["verdict"], "candidate")
+            self.assertEqual(item["rule_id"], "dotnet-bin-obj")
+            self.assertEqual(item["undo"], "dotnet build")
+            self.assertEqual(item["action"], {"kind": "rmtree", "argv": []})
+
+        self.assertIn(str(proj_fresh / "bin"), by_path)
+        self.assertEqual(by_path[str(proj_fresh / "bin")]["verdict"], "keep")
+        self.assertNotIn(str(proj_a / ".vs"), by_path)
+
+    def test_dotnet_bin_without_project_file_is_not_candidate(self) -> None:
+        sb = self.work_dir / "non-dotnet-bin"
+
+        proj_b = sb / "proj-b"
+        self.write_sized_file(proj_b / "bin" / "tool.sh", 128, age_days=10)
+
+        proj_node = sb / "proj-node"
+        self.write_sized_file(proj_node / "package.json", 64, age_days=10)
+        self.write_sized_file(proj_node / "bin" / "cli.js", 128, age_days=10)
+
+        proj_py = sb / "proj-py"
+        self.write_sized_file(proj_py / "pyproject.toml", 64, age_days=10)
+        self.write_sized_file(proj_py / "bin" / "run.py", 128, age_days=10)
+
+        self.set_tree_age(sb, 10)
+
+        payload = self._run_scan_json_cli(sb)
+        candidates = [it for it in payload["items"] if it["verdict"] == "candidate"]
+        self.assertEqual(candidates, [])
+
+        by_path = {it["path"]: it for it in payload["items"]}
+        for target in (proj_b / "bin", proj_node / "bin", proj_py / "bin"):
+            self.assertIn(str(target), by_path)
+            item = by_path[str(target)]
+            self.assertEqual(item["verdict"], "keep")
+            self.assertIn("missing marker", item["reason"])
+
+    def test_dotnet_bin_open_file_kept_with_in_use_reason(self) -> None:
+        proj_c = self.work_dir / "proj-c"
+        self.write_sized_file(proj_c / "App.csproj", 64, age_days=10)
+        open_dll = self.write_sized_file(
+            proj_c / "bin" / "Debug" / "app.dll", 4096, age_days=10
+        )
+        self.write_sized_file(proj_c / "obj" / "Debug" / "app.o", 4096, age_days=10)
+        self.set_tree_age(proj_c, 10)
+
+        items_idle, _ = self._scan_with_context(roots=(proj_c,))
+        idle_by_path = {it.path: it for it in items_idle}
+        for target in (proj_c / "bin", proj_c / "obj"):
+            item = idle_by_path[str(target)]
+            self.assertEqual(item.verdict, Verdict.CANDIDATE)
+            self.assertEqual(item.rule_id, "dotnet-bin-obj")
+            self.assertEqual(item.undo, "dotnet build")
+
+        items_open, _ = self._scan_with_context(
+            roots=(proj_c,),
+            env={**self.env, "FAKE_LSOF_OPEN_PATHS": str(open_dll)},
+        )
+        open_by_path = {it.path: it for it in items_open}
+        open_bin = open_by_path[str(proj_c / "bin")]
+        self.assertEqual(open_bin.rule_id, "dotnet-bin-obj")
+        self.assertEqual(open_bin.verdict, Verdict.KEEP)
+        self.assertIn("in use", open_bin.reason)
+
+        idle_obj = open_by_path[str(proj_c / "obj")]
+        self.assertEqual(idle_obj.verdict, Verdict.CANDIDATE)
+
 
 if __name__ == "__main__":
     unittest.main()
