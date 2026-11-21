@@ -83,3 +83,15 @@ Items emitted by `provider = "processes"` use `cls = "unknown"`, `category = "ot
 | `owner` | `string \| null` | Proven owner label (`"job <id>"`, `"launchd <label>"`, `"worktree <name>"`, `"project <name>"`, `"session <id>"`), or `null`. |
 | `owner_state` | `string` | Ownership state: `"running"`, `"finished"`, `"removed"`, `"exists"`, `"unsure"`, or `"unknown"`. |
 | `flags` | `array[string]` | State flags from `{"orphan", "runaway", "idle-dev-server", "owned-running", "unknown-owner", "recent"}`. |
+
+## Plan schema
+
+`sweepsmith plan --json` emits a read-only UTF-8 JSON object (`schema_version = 1`; no changes are made on disk) containing only items with `verdict = "candidate"` and `str(action.kind) != "report"`, after applying optional `--category`, `--min-age-days`, and `--min-size-mb` filters, sorted by `size_bytes` descending (ties broken by `path` and `id`).
+
+| Key | Type | Description |
+|---|---|---|
+| `schema_version` | `integer` | Plan schema version (currently `1`). |
+| `generated_at` | `string` | UTC ISO-8601 timestamp (`YYYY-MM-DDTHH:MM:SSZ`). |
+| `plan` | `array[object]` | Filtered candidate item records (`Item.to_dict()` schema, including provider extensions such as `process` or git worktree fields). |
+| `total_bytes` | `integer` | Sum of `size_bytes` across all items in `plan`. |
+| `total_items` | `integer` | Number of items in `plan`. |

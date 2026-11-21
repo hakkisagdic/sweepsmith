@@ -21,6 +21,11 @@ It never deletes what you or your agents wrote. It identifies what a tool can re
 ```bash
 PYTHONPATH=src python3 -m sweepsmith scan --root /path/to/workspace
 PYTHONPATH=src python3 -m sweepsmith scan --root /path/to/workspace --json
+
+# Read-only dry-run plan of actionable candidates (no changes are made)
+PYTHONPATH=src python3 -m sweepsmith plan --root /path/to/workspace
+PYTHONPATH=src python3 -m sweepsmith plan --root /path/to/workspace --category caches --min-size-mb 100 --min-age-days 14
+PYTHONPATH=src python3 -m sweepsmith plan --root /path/to/workspace --json
 ```
 
 See [docs/REPORT.md](docs/REPORT.md) for the full JSON report schema.
