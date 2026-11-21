@@ -589,6 +589,7 @@ rebuild = "cargo build"
         self.assertNotIn(str(proj_a / ".vs"), by_path)
 
     def test_dotnet_bin_without_project_file_is_not_candidate(self) -> None:
+        """Non-.NET bin/ is not a delete candidate: appears as keep with reason 'missing marker'."""
         sb = self.work_dir / "non-dotnet-bin"
 
         proj_b = sb / "proj-b"
@@ -612,8 +613,11 @@ rebuild = "cargo build"
         for target in (proj_b / "bin", proj_node / "bin", proj_py / "bin"):
             self.assertIn(str(target), by_path)
             item = by_path[str(target)]
+            self.assertEqual(item["rule_id"], "dotnet-bin-obj")
             self.assertEqual(item["verdict"], "keep")
             self.assertIn("missing marker", item["reason"])
+            self.assertEqual(item["action"], {"kind": "report", "argv": []})
+            self.assertNotEqual(item["action"]["kind"], ActionKind.RMTREE)
 
     def test_dotnet_bin_open_file_kept_with_in_use_reason(self) -> None:
         proj_c = self.work_dir / "proj-c"
