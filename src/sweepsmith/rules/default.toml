@@ -186,3 +186,69 @@ min_age_days = 7
 min_size_mb = 10
 action = "quarantine"
 rebuild = ""
+
+[[rule]]
+id = "pytest-cache"
+provider = "fs"
+find = { name = ".pytest_cache", type = "dir", beside = ["pyproject.toml", "setup.py", "setup.cfg", "pytest.ini"], kind = "caches" }
+class = "regenerable"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+min_age_days = 7
+min_size_mb = 0
+action = "delete"
+rebuild = "pytest"
+
+[[rule]]
+id = "mypy-cache"
+provider = "fs"
+find = { name = ".mypy_cache", type = "dir", beside = ["pyproject.toml", "mypy.ini"], kind = "caches" }
+class = "regenerable"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+min_age_days = 7
+min_size_mb = 0
+action = "delete"
+rebuild = "mypy"
+
+[[rule]]
+id = "ruff-cache"
+provider = "fs"
+find = { name = ".ruff_cache", type = "dir", beside = ["pyproject.toml", "ruff.toml"], kind = "caches" }
+class = "regenerable"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+min_age_days = 7
+min_size_mb = 0
+action = "delete"
+rebuild = "ruff check"
+
+[[rule]]
+id = "next-build"
+provider = "fs"
+find = { name = ".next", type = "dir", beside = ["package.json"], kind = "build" }
+class = "regenerable"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+min_age_days = 7
+min_size_mb = 0
+action = "delete"
+rebuild = "npm run build"
+
+[[rule]]
+id = "turbo-cache"
+provider = "fs"
+find = { name = ".turbo", type = "dir", beside = ["package.json", "turbo.json"], kind = "caches" }
+class = "regenerable"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+min_age_days = 7
+min_size_mb = 0
+action = "delete"
+rebuild = "turbo run build"
+
+[[rule]]
+id = "terraform-providers"
+provider = "fs"
+find = { name = ".terraform", type = "dir", beside = ["main.tf"], kind = "deps" }
+class = "regenerable"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+min_age_days = 7
+min_size_mb = 0
+action = "delete"
+rebuild = "terraform init"
