@@ -347,6 +347,12 @@ class TestReportTotalsByOwner(helpers.SandboxTestCase):
             payload["summary"]["candidate_bytes"],
         )
 
+    def test_docs_report_documents_totals_by_owner_and_unattributed(self) -> None:
+        doc_path = REPO_ROOT / "docs" / "REPORT.md"
+        doc_text = doc_path.read_text(encoding="utf-8")
+        self.assertIn("`totals_by_owner`", doc_text)
+        self.assertIn("unattributed", doc_text)
+
 
 if __name__ == "__main__":
     unittest.main()
