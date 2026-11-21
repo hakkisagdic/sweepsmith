@@ -1,8 +1,7 @@
 """Tests for TOML rule parsing/validation and machine/repo configuration."""
 
-from pathlib import Path
-import sys
 import unittest
+from pathlib import Path
 
 try:
     import helpers
@@ -41,8 +40,60 @@ class TestRules(helpers.SandboxTestCase):
             "agent-scratchpad",
             "log-dirs",
             "log-files",
+            "pytest-cache",
+            "mypy-cache",
+            "ruff-cache",
+            "next-build",
+            "turbo-cache",
+            "terraform-providers",
         }
-        self.assertTrue(expected_ids.issubset(by_id.keys()))
+        self.assertEqual(len(res.rules), 23)
+        self.assertEqual(set(by_id.keys()), expected_ids)
+
+        expected_regenerable_pack = {
+            "pytest-cache": (
+                (".pytest_cache",),
+                ("pyproject.toml", "setup.py", "setup.cfg", "pytest.ini"),
+                "pytest",
+            ),
+            "mypy-cache": (
+                (".mypy_cache",),
+                ("pyproject.toml", "mypy.ini"),
+                "mypy",
+            ),
+            "ruff-cache": (
+                (".ruff_cache",),
+                ("pyproject.toml", "ruff.toml"),
+                "ruff check",
+            ),
+            "next-build": (
+                (".next",),
+                ("package.json",),
+                "npm run build",
+            ),
+            "turbo-cache": (
+                (".turbo",),
+                ("package.json", "turbo.json"),
+                "turbo run build",
+            ),
+            "terraform-providers": (
+                (".terraform",),
+                ("main.tf",),
+                "terraform init",
+            ),
+        }
+        expected_proofs = ("not_open", "not_symlink", "inside_root", "marker_present")
+        for rule_id, (names, beside, rebuild) in expected_regenerable_pack.items():
+            rule = by_id[rule_id]
+            self.assertEqual(rule.provider, "fs")
+            self.assertEqual(rule.cls, Cls.REGENERABLE)
+            self.assertEqual(rule.prove, expected_proofs)
+            self.assertEqual(rule.min_age_days, 7)
+            self.assertEqual(rule.action.kind, ActionKind.RMTREE)
+            self.assertEqual(rule.find.entry_type, "dir")
+            self.assertEqual(rule.find.names, names)
+            self.assertEqual(rule.find.beside, beside)
+            self.assertEqual(rule.rebuild, rebuild)
 
         node = by_id["node-deps"]
         self.assertEqual(node.provider, "fs")

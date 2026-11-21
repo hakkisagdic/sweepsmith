@@ -1,24 +1,27 @@
 """Tests for the filesystem provider, .sweepsmith.toml rules, unsure handling, and reports."""
 
+import contextlib
+import io
 import json
 import os
-from pathlib import Path
 import unittest
+from pathlib import Path
+from unittest import mock
 
 try:
     import helpers
 except ImportError:  # pragma: no cover
     from tests import helpers
 
+from sweepsmith import cli
 from sweepsmith.config import MachineConfig
 from sweepsmith.engine import scan_all
 from sweepsmith.inuse import InUseChecker
-from sweepsmith.model import Cls, ScanContext, Verdict
+from sweepsmith.model import ActionKind, ActionSpec, Cls, ScanContext, Verdict
 from sweepsmith.providers.fs import FsProvider
 from sweepsmith.report import build_report, format_json, format_text
 from sweepsmith.rules import load_default_rules, load_rules_text
 from sweepsmith.run import Runner
-
 
 MiB = 1024 * 1024
 
@@ -353,6 +356,190 @@ rebuild = "cargo build"
         self.assertEqual(by_path[str(uv_cache)].action.argv, ("uv", "cache", "prune"))
         self.assertNotIn(str(ssh_dir), by_path)
         self.assertNotIn(str(app_support), by_path)
+
+    def _run_scan_json_cli(self, scan_root: Path) -> dict:
+        out = io.StringIO()
+        err = io.StringIO()
+        argv = [
+            "scan",
+            "--root",
+            str(scan_root),
+            "--home",
+            str(self.home),
+            "--state-dir",
+            str(self.state_dir),
+            "--json",
+        ]
+        with (
+            mock.patch.dict(os.environ, self.env, clear=True),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            rc = cli.main(argv)
+        self.assertEqual(rc, 0, err.getvalue())
+        self.assertEqual(err.getvalue(), "")
+        return json.loads(out.getvalue())
+
+    def test_next_build_cli_scan_json_candidate_with_package_json(self) -> None:
+        sb = self.work_dir / "next-app"
+        self.write_sized_file(sb / "package.json", 64, age_days=10)
+        self.write_sized_file(sb / ".next" / "server" / "pages.js", 4096, age_days=10)
+        self.set_tree_age(sb, 10)
+
+        payload = self._run_scan_json_cli(sb)
+        for warning in payload["warnings"]:
+            self.assertNotIn("default.toml", warning)
+        by_path = {it["path"]: it for it in payload["items"]}
+        self.assertIn(str(sb / ".next"), by_path)
+        item = by_path[str(sb / ".next")]
+        self.assertEqual(item["rule_id"], "next-build")
+        self.assertEqual(item["verdict"], "candidate")
+        self.assertEqual(item["action"], {"kind": "rmtree", "argv": []})
+        self.assertEqual(item["undo"], "npm run build")
+
+    def test_next_build_without_package_json_is_not_candidate(self) -> None:
+        sb = self.work_dir / "stray-next"
+        self.write_sized_file(sb / ".next" / "cache.bin", 4096, age_days=10)
+        self.set_tree_age(sb, 10)
+
+        payload = self._run_scan_json_cli(sb)
+        candidates = [it for it in payload["items"] if it["verdict"] == "candidate"]
+        self.assertEqual(candidates, [])
+        for it in payload["items"]:
+            if it["path"] == str(sb / ".next"):
+                self.assertEqual(it["verdict"], "keep")
+                self.assertIn("missing marker", it["reason"])
+
+    def test_pytest_cache_open_file_kept_with_in_use_reason(self) -> None:
+        proj = self.work_dir / "py-pytest"
+        self.write_sized_file(proj / "pytest.ini", 32, age_days=10)
+        open_target = self.write_sized_file(
+            proj / ".pytest_cache" / "v" / "cache" / "nodeids", 2048, age_days=10
+        )
+        self.set_tree_age(proj, 10)
+
+        items_idle, _ = self._scan_with_context(roots=(proj,))
+        idle_item = next(
+            it for it in items_idle if it.path == str(proj / ".pytest_cache")
+        )
+        self.assertEqual(idle_item.rule_id, "pytest-cache")
+        self.assertEqual(idle_item.verdict, Verdict.CANDIDATE)
+        self.assertEqual(idle_item.undo, "pytest")
+
+        items_open, _ = self._scan_with_context(
+            roots=(proj,),
+            env={**self.env, "FAKE_LSOF_OPEN_PATHS": str(open_target)},
+        )
+        open_item = next(
+            it for it in items_open if it.path == str(proj / ".pytest_cache")
+        )
+        self.assertEqual(open_item.rule_id, "pytest-cache")
+        self.assertEqual(open_item.verdict, Verdict.KEEP)
+        self.assertIn("in use", open_item.reason)
+
+    def test_terraform_providers_candidate_and_tfstate_never_listed(self) -> None:
+        tf_proj = self.work_dir / "infra"
+        self.write_sized_file(tf_proj / "main.tf", 64, age_days=10)
+        self.write_sized_file(tf_proj / "terraform.tfstate", 512, age_days=10)
+        self.write_sized_file(tf_proj / "terraform.tfstate.backup", 512, age_days=10)
+        self.write_sized_file(tf_proj / ".terraform.lock.hcl", 256, age_days=10)
+        self.write_sized_file(
+            tf_proj / ".terraform" / "providers" / "provider.bin", 8192, age_days=10
+        )
+        self.set_tree_age(tf_proj, 10)
+
+        file_only = self.work_dir / "tf-file-only"
+        self.write_sized_file(file_only / "main.tf", 64, age_days=10)
+        self.write_sized_file(file_only / ".terraform", 128, age_days=10)
+        self.set_tree_age(file_only, 10)
+
+        items, _ = self._scan_with_context(roots=(tf_proj, file_only))
+        by_path = {it.path: it for it in items}
+
+        tf_item = by_path[str(tf_proj / ".terraform")]
+        self.assertEqual(tf_item.rule_id, "terraform-providers")
+        self.assertEqual(tf_item.verdict, Verdict.CANDIDATE)
+        # Rule `action = "delete"` maps to ActionKind.RMTREE on candidate items.
+        self.assertEqual(tf_item.action, ActionSpec(ActionKind.RMTREE))
+        self.assertEqual(tf_item.undo, "terraform init")
+
+        for item_path in by_path:
+            self.assertFalse(
+                item_path.endswith("terraform.tfstate"),
+                f"terraform.tfstate must never be listed: {item_path}",
+            )
+            self.assertFalse(item_path.endswith("terraform.tfstate.backup"))
+            self.assertFalse(item_path.endswith(".terraform.lock.hcl"))
+        self.assertNotIn(str(file_only / ".terraform"), by_path)
+
+    def test_nested_regenerable_caches_and_stray_markerless_dirs(self) -> None:
+        mono = self.work_dir / "monorepo"
+
+        web = mono / "apps" / "web"
+        self.write_sized_file(web / "package.json", 64, age_days=10)
+        self.write_sized_file(web / ".next" / "trace", 2048, age_days=10)
+        self.write_sized_file(web / ".turbo" / "turbo-build.bin", 2048, age_days=10)
+
+        turbo_only = mono / "packages" / "shared"
+        self.write_sized_file(turbo_only / "turbo.json", 64, age_days=10)
+        self.write_sized_file(turbo_only / ".turbo" / "cache.bin", 2048, age_days=10)
+
+        py_svc = mono / "services" / "api"
+        self.write_sized_file(py_svc / "mypy.ini", 32, age_days=10)
+        self.write_sized_file(py_svc / "ruff.toml", 32, age_days=10)
+        self.write_sized_file(py_svc / "setup.cfg", 32, age_days=10)
+        self.write_sized_file(py_svc / ".mypy_cache" / "meta.json", 2048, age_days=10)
+        self.write_sized_file(py_svc / ".ruff_cache" / "0.1.0" / "cache", 2048, age_days=10)
+        self.write_sized_file(py_svc / ".pytest_cache" / "README.md", 512, age_days=10)
+
+        tf_env = mono / "infra" / "staging"
+        self.write_sized_file(tf_env / "main.tf", 64, age_days=10)
+        self.write_sized_file(tf_env / ".terraform" / "modules" / "mod.json", 1024, age_days=10)
+
+        stray = mono / "notes" / "unrelated"
+        for dirname in (
+            ".pytest_cache",
+            ".mypy_cache",
+            ".ruff_cache",
+            ".next",
+            ".turbo",
+            ".terraform",
+        ):
+            self.write_sized_file(stray / dirname / "data.bin", 2048, age_days=10)
+
+        self.set_tree_age(mono, 10)
+
+        items, _ = self._scan_with_context(roots=(mono,))
+        by_path = {it.path: it for it in items}
+
+        expected_candidates = {
+            str(web / ".next"): ("next-build", "npm run build"),
+            str(web / ".turbo"): ("turbo-cache", "turbo run build"),
+            str(turbo_only / ".turbo"): ("turbo-cache", "turbo run build"),
+            str(py_svc / ".mypy_cache"): ("mypy-cache", "mypy"),
+            str(py_svc / ".ruff_cache"): ("ruff-cache", "ruff check"),
+            str(py_svc / ".pytest_cache"): ("pytest-cache", "pytest"),
+            str(tf_env / ".terraform"): ("terraform-providers", "terraform init"),
+        }
+        for target_path, (expected_rule, expected_undo) in expected_candidates.items():
+            self.assertIn(target_path, by_path)
+            item = by_path[target_path]
+            self.assertEqual(item.verdict, Verdict.CANDIDATE, target_path)
+            self.assertEqual(item.rule_id, expected_rule)
+            self.assertEqual(item.undo, expected_undo)
+            self.assertEqual(item.action, ActionSpec(ActionKind.RMTREE))
+
+        for dirname in (
+            ".pytest_cache",
+            ".mypy_cache",
+            ".ruff_cache",
+            ".next",
+            ".turbo",
+            ".terraform",
+        ):
+            stray_item = by_path[str(stray / dirname)]
+            self.assertEqual(stray_item.verdict, Verdict.KEEP)
+            self.assertIn("missing marker", stray_item.reason)
 
 
 if __name__ == "__main__":
