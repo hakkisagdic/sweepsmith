@@ -2,11 +2,10 @@
 
 import ast
 import json
-import os
-from pathlib import Path
 import subprocess
 import sys
 import unittest
+from pathlib import Path
 
 try:
     import helpers
@@ -89,6 +88,60 @@ class TestReadOnlyAndCli(helpers.SandboxTestCase):
         self.assertEqual(before, after)
 
         # K3: without --save, state_dir remains completely empty
+        self.assertEqual(list(self.state_dir.rglob("*")), [])
+
+    def test_k3_cli_plan_leaves_sandbox_and_state_dir_untouched(self) -> None:
+        scan_root = self.work_dir / "plan-readonly-root"
+        proj = scan_root / "rust-sample"
+        self.write_sized_file(proj / "Cargo.toml", 32, age_days=10)
+        self.write_sized_file(proj / "target" / "debug" / "lib.rlib", 4096, age_days=10)
+        self.set_tree_age(proj, 10)
+
+        before = helpers.snapshot_tree(scan_root)
+
+        env = dict(self.env, PYTHONPATH=str(SRC_ROOT))
+        proc_text = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "sweepsmith",
+                "plan",
+                "--root",
+                str(scan_root),
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=str(REPO_ROOT),
+            check=False,
+        )
+        self.assertEqual(proc_text.returncode, 0, proc_text.stderr)
+        self.assertIn(str(proj / "target"), proc_text.stdout)
+        self.assertIn("cargo build", proc_text.stdout)
+
+        proc_json = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "sweepsmith",
+                "plan",
+                "--root",
+                str(scan_root),
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=str(REPO_ROOT),
+            check=False,
+        )
+        self.assertEqual(proc_json.returncode, 0, proc_json.stderr)
+        payload = json.loads(proc_json.stdout)
+        self.assertEqual(payload["schema_version"], 1)
+        self.assertEqual(payload["total_items"], 1)
+
+        after = helpers.snapshot_tree(scan_root)
+        self.assertEqual(before, after)
         self.assertEqual(list(self.state_dir.rglob("*")), [])
 
     def test_k3_save_flag_writes_snapshot_only_under_state_dir(self) -> None:
