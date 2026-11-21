@@ -3,23 +3,36 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
+import math
 import os
-from pathlib import Path
 import sys
 import time
+from datetime import UTC, datetime
+from pathlib import Path
 
 from sweepsmith.config import load_machine_config
 from sweepsmith.engine import scan_all
 from sweepsmith.inuse import InUseChecker
 from sweepsmith.model import ScanContext
-from sweepsmith.report import build_report, format_json, format_text
+from sweepsmith.report import build_report, format_bytes, format_json, format_text
 from sweepsmith.rules import load_default_rules, load_rules_file
 from sweepsmith.run import Runner
 
-
 COMMAND_NAME = "scan"
 COMMAND_HELP = "Scan roots read-only and print a text or JSON report."
+_GIB = 1024**3
+
+
+def _positive_float(raw: str) -> float:
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid number: {raw!r}") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError(
+            f"must be a finite number > 0, got {raw!r}"
+        )
+    return value
 
 
 def _resolve_home(cli_home: str | None) -> Path:
@@ -90,12 +103,23 @@ def run_scan(args: argparse.Namespace) -> int:
     if args.save:
         scans_dir = state_dir / "scans"
         scans_dir.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         snapshot_path = scans_dir / f"scan-{stamp}.json"
         snapshot_path.write_text(json_output, encoding="utf-8")
 
     output = json_output if args.json else format_text(report)
     sys.stdout.write(output)
+
+    fail_over_gb = getattr(args, "fail_over_gb", None)
+    if fail_over_gb is not None:
+        candidate_bytes = report.summary["candidate_bytes"]
+        limit_bytes = fail_over_gb * _GIB
+        if candidate_bytes > limit_bytes:
+            sys.stderr.write(
+                f"candidate bytes {format_bytes(candidate_bytes)} "
+                f"exceed limit {format_bytes(round(limit_bytes))}\n"
+            )
+            return 3
     return 0
 
 
@@ -137,6 +161,13 @@ def register(parser: argparse.ArgumentParser) -> None:
         "--home",
         metavar="DIR",
         help="Override home directory used for built-in protection and defaults.",
+    )
+    parser.add_argument(
+        "--fail-over-gb",
+        type=_positive_float,
+        default=None,
+        metavar="N",
+        help="Exit with code 3 if candidate bytes exceed N GiB (N > 0).",
     )
     parser.set_defaults(func=run_scan)
 
