@@ -20,6 +20,7 @@ from sweepsmith.trashinfo import BYTES_PER_GB
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_ROOT = REPO_ROOT / "src"
+MiB = 1024 * 1024
 GiB = BYTES_PER_GB
 
 
@@ -653,6 +654,204 @@ with open({str(notify_log)!r}, "a", encoding="utf-8") as fh:
         self.assertTrue(d3["notified"])
         self.assertFalse(d3["suppressed"])
         self.assertTrue((self.state_dir / "alarm-state.json").exists())
+
+    def test_old_and_new_snapshots_with_totals_by_owner_load_without_warnings(self) -> None:
+        from datetime import date, timedelta
+
+        fake_trash = self.work_dir / "FakeTrash"
+        _write_sparse_file(fake_trash / "item.bin", 1 * GiB)
+
+        # Check 4: Old-format snapshot (saved before totals_by_owner existed) loads cleanly.
+        old_state = self.work_dir / "old-state"
+        old_snap = _write_snapshot(
+            old_state / "scans",
+            stamp="20261118T030000Z",
+            generated_at="2026-11-18T03:00:00Z",
+            category_bytes={
+                "deps/build": 2 * MiB,
+                "caches": 0,
+                "temp": 10 * MiB,
+                "logs": 0,
+                "worktrees": 0,
+                "docker": 0,
+                "models": 0,
+                "other": 0,
+            },
+        )
+        old_raw = json.loads(old_snap.read_text(encoding="utf-8"))
+        self.assertNotIn("totals_by_owner", old_raw)
+
+        proc_old_json = self._run_cli(
+            "history",
+            "--days",
+            "2",
+            "--end-date",
+            "2026-11-18",
+            "--state-dir",
+            str(old_state),
+            "--trash-dir",
+            str(fake_trash),
+            "--home",
+            str(self.home),
+            "--json",
+        )
+        self.assertEqual(proc_old_json.returncode, 0, proc_old_json.stderr)
+        self.assertEqual(proc_old_json.stderr, "")
+        old_hist = json.loads(proc_old_json.stdout)
+        self.assertEqual(old_hist["warnings"], [])
+
+        proc_old_text = self._run_cli(
+            "history",
+            "--days",
+            "2",
+            "--end-date",
+            "2026-11-18",
+            "--state-dir",
+            str(old_state),
+            "--trash-dir",
+            str(fake_trash),
+            "--home",
+            str(self.home),
+        )
+        self.assertEqual(proc_old_text.returncode, 0, proc_old_text.stderr)
+        self.assertEqual(proc_old_text.stderr, "")
+        self.assertNotIn("Warnings", proc_old_text.stdout)
+
+        # Check 6: `scan --save` snapshot containing totals_by_owner loads in `history`
+        # with no warnings and unchanged growth output.
+        new_state = self.work_dir / "new-state"
+        scans_dir = new_state / "scans"
+        scan_root = self.work_dir / "save-owner-root"
+        stale_tmp = scan_root / "acme-job"
+        self.write_sized_file(stale_tmp / "out.bin", 60 * MiB, age_days=3)
+        self.set_tree_age(stale_tmp, 3)
+
+        rust_proj = scan_root / "crate"
+        self.write_sized_file(rust_proj / "Cargo.toml", 32, age_days=10)
+        self.write_sized_file(rust_proj / "target" / "a.rlib", 6 * MiB, age_days=10)
+        self.set_tree_age(rust_proj, 10)
+
+        machine_file = self.config_dir / "machine.toml"
+        machine_file.write_text(
+            '[temp_prefixes]\n"acme-*" = "agent-a"\n',
+            encoding="utf-8",
+        )
+
+        proc_scan = self._run_cli(
+            "scan",
+            "--root",
+            str(scan_root),
+            "--machine",
+            str(machine_file),
+            "--state-dir",
+            str(new_state),
+            "--home",
+            str(self.home),
+            "--save",
+            "--json",
+        )
+        self.assertEqual(proc_scan.returncode, 0, proc_scan.stderr)
+        saved_files = sorted(scans_dir.glob("scan-*.json"))
+        self.assertEqual(len(saved_files), 1)
+        saved_payload = json.loads(saved_files[0].read_text(encoding="utf-8"))
+        self.assertIn("totals_by_owner", saved_payload)
+        self.assertEqual(
+            list(saved_payload["totals_by_owner"].keys()),
+            ["agent-a", "unattributed"],
+        )
+
+        saved_date = date.fromisoformat(saved_payload["generated_at"][:10])
+        prev_day = saved_date - timedelta(days=1)
+        _write_snapshot(
+            scans_dir,
+            stamp=prev_day.strftime("%Y%m%d") + "T030000Z",
+            generated_at=f"{prev_day.isoformat()}T03:00:00Z",
+            category_bytes={
+                "deps/build": 2 * MiB,
+                "caches": 0,
+                "temp": 10 * MiB,
+                "logs": 0,
+                "worktrees": 0,
+                "docker": 0,
+                "models": 0,
+                "other": 0,
+            },
+        )
+
+        proc_new_json = self._run_cli(
+            "history",
+            "--days",
+            "2",
+            "--end-date",
+            saved_date.isoformat(),
+            "--state-dir",
+            str(new_state),
+            "--trash-dir",
+            str(fake_trash),
+            "--home",
+            str(self.home),
+            "--json",
+        )
+        self.assertEqual(proc_new_json.returncode, 0, proc_new_json.stderr)
+        self.assertEqual(proc_new_json.stderr, "")
+        new_hist = json.loads(proc_new_json.stdout)
+        self.assertEqual(new_hist["warnings"], [])
+        self.assertEqual(new_hist["category_growth"]["temp"], 50 * MiB)
+        self.assertEqual(new_hist["category_growth"]["deps/build"], 4 * MiB)
+        self.assertEqual(new_hist["total_growth_bytes"], 54 * MiB)
+
+        proc_new_text = self._run_cli(
+            "history",
+            "--days",
+            "2",
+            "--end-date",
+            saved_date.isoformat(),
+            "--state-dir",
+            str(new_state),
+            "--trash-dir",
+            str(fake_trash),
+            "--home",
+            str(self.home),
+        )
+        self.assertEqual(proc_new_text.returncode, 0, proc_new_text.stderr)
+        self.assertNotIn("Warnings", proc_new_text.stdout)
+
+        # Stripping totals_by_owner from the saved snapshot yields identical history output.
+        stripped_payload = {
+            k: v for k, v in saved_payload.items() if k != "totals_by_owner"
+        }
+        saved_files[0].write_text(
+            json.dumps(stripped_payload, indent=2) + "\n", encoding="utf-8"
+        )
+        proc_without_json = self._run_cli(
+            "history",
+            "--days",
+            "2",
+            "--end-date",
+            saved_date.isoformat(),
+            "--state-dir",
+            str(new_state),
+            "--trash-dir",
+            str(fake_trash),
+            "--home",
+            str(self.home),
+            "--json",
+        )
+        self.assertEqual(proc_without_json.stdout, proc_new_json.stdout)
+        proc_without_text = self._run_cli(
+            "history",
+            "--days",
+            "2",
+            "--end-date",
+            saved_date.isoformat(),
+            "--state-dir",
+            str(new_state),
+            "--trash-dir",
+            str(fake_trash),
+            "--home",
+            str(self.home),
+        )
+        self.assertEqual(proc_without_text.stdout, proc_new_text.stdout)
 
     def test_run_notify_rejects_dangerous_commands(self) -> None:
         for bad in (["rm", "-rf", "/"], ["pkill", "foo"], ["osascript", "-e", "x"], []):

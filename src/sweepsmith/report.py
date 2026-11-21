@@ -1,19 +1,20 @@
-"""Text and JSON scan reporting with totals by category and class."""
+"""Text and JSON scan reporting with totals by category, class, and owner."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import datetime, timezone
 import json
 import os
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from sweepsmith.engine import category_for_kind
 from sweepsmith.model import Cls, Item, Verdict
 
-
 SCHEMA_VERSION = 1
+UNATTRIBUTED_OWNER = "unattributed"
 
 REPORT_CATEGORIES: tuple[str, ...] = (
     "deps/build",
@@ -36,7 +37,7 @@ REPORT_CLASSES: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class BucketTotals:
-    """Aggregated counts and byte totals for a category or class."""
+    """Aggregated counts and byte totals for a category, class, or owner."""
 
     count: int = 0
     bytes: int = 0
@@ -68,6 +69,7 @@ class ScanReport:
     totals_by_category: dict[str, BucketTotals]
     totals_by_class: dict[str, BucketTotals]
     summary: dict[str, int]
+    totals_by_owner: dict[str, BucketTotals] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -82,11 +84,22 @@ class ScanReport:
             "totals_by_class": {
                 k: v.to_dict() for k, v in self.totals_by_class.items()
             },
+            "totals_by_owner": {
+                k: v.to_dict() for k, v in self.totals_by_owner.items()
+            },
             "items": [
                 item.to_dict(category=item.category or category_for_kind(item.kind))
                 for item in self.items
             ],
         }
+
+
+def _owner_key(owner: str | None) -> str:
+    if isinstance(owner, str):
+        cleaned = owner.strip()
+        if cleaned:
+            return cleaned
+    return UNATTRIBUTED_OWNER
 
 
 def _accumulate(buckets: dict[str, list[int]], key: str, item: Item) -> None:
@@ -108,12 +121,13 @@ def build_report(
     warnings: Iterable[str] = (),
     generated_at: str | None = None,
 ) -> ScanReport:
-    """Build an immutable ScanReport with category and class totals."""
+    """Build an immutable ScanReport with category, class, and owner totals."""
     item_tuple = tuple(items)
-    ts = generated_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    ts = generated_at or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     cat_acc: dict[str, list[int]] = {cat: [0, 0, 0, 0, 0, 0] for cat in REPORT_CATEGORIES}
     cls_acc: dict[str, list[int]] = {cls_name: [0, 0, 0, 0, 0, 0] for cls_name in REPORT_CLASSES}
+    owner_acc: dict[str, list[int]] = {}
 
     total_bytes = 0
     candidate_items = 0
@@ -128,6 +142,7 @@ def build_report(
             cat = "other"
         _accumulate(cat_acc, cat, item)
         _accumulate(cls_acc, str(item.cls), item)
+        _accumulate(owner_acc, _owner_key(item.owner), item)
 
         total_bytes += item.size_bytes
         if item.verdict == Verdict.CANDIDATE:
@@ -145,6 +160,15 @@ def build_report(
     totals_by_class = {
         k: BucketTotals(*v) for k, v in cls_acc.items()
     }
+    unsorted_owners = {
+        k: BucketTotals(*v) for k, v in owner_acc.items()
+    }
+    totals_by_owner = dict(
+        sorted(
+            unsorted_owners.items(),
+            key=lambda kv: (-kv[1].candidate_bytes, kv[0]),
+        )
+    )
     summary = {
         "total_items": len(item_tuple),
         "total_bytes": total_bytes,
@@ -164,6 +188,7 @@ def build_report(
         totals_by_category=totals_by_category,
         totals_by_class=totals_by_class,
         summary=summary,
+        totals_by_owner=totals_by_owner,
     )
 
 
@@ -226,6 +251,17 @@ def format_text(report: ScanReport) -> str:
         )
 
     lines.append("")
+    lines.append("Totals by owner:")
+    if not report.totals_by_owner:
+        lines.append("  (none)")
+    else:
+        for owner_name, b in report.totals_by_owner.items():
+            lines.append(
+                f"  {owner_name:<12} items={b.count:<4} total={format_bytes(b.bytes):<12} "
+                f"candidates={b.candidate_count:<4} ({format_bytes(b.candidate_bytes)})"
+            )
+
+    lines.append("")
     lines.append(f"Items ({len(report.items)}):")
     if not report.items:
         lines.append("  (none)")
@@ -244,10 +280,11 @@ def format_text(report: ScanReport) -> str:
 
 
 __all__ = [
-    "BucketTotals",
     "REPORT_CATEGORIES",
     "REPORT_CLASSES",
     "SCHEMA_VERSION",
+    "UNATTRIBUTED_OWNER",
+    "BucketTotals",
     "ScanReport",
     "build_report",
     "format_bytes",
