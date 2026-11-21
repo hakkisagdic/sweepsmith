@@ -13,6 +13,7 @@
 | `summary` | `object` | Aggregate item and byte counts across the entire scan. |
 | `totals_by_category` | `object` | Map from category name to bucket totals. |
 | `totals_by_class` | `object` | Map from safety class name to bucket totals. |
+| `totals_by_owner` | `object` | Map from owner label (or `"unattributed"` when an item has no owner) to bucket totals, sorted by `candidate_bytes` descending then owner name (`{}` when there are no items). |
 | `items` | `array[object]` | Detailed per-item records sorted deterministically by provider, path, and id. |
 
 ## `summary` keys
@@ -27,9 +28,9 @@
 | `keep_bytes` | `integer` | Sum of `size_bytes` for kept items. |
 | `unsure_items` | `integer` | Count of kept items whose `reason` begins with `"unsure:"`. |
 
-## Bucket objects (`totals_by_category` and `totals_by_class`)
+## Bucket objects (`totals_by_category`, `totals_by_class`, and `totals_by_owner`)
 
-Every bucket under `totals_by_category` (`deps/build`, `caches`, `temp`, `logs`, `worktrees`, `docker`, `models`, `other`) and `totals_by_class` (`regenerable`, `authored`, `foreign`, `unknown`) contains:
+Every bucket under `totals_by_category` (`deps/build`, `caches`, `temp`, `logs`, `worktrees`, `docker`, `models`, `other`), `totals_by_class` (`regenerable`, `authored`, `foreign`, `unknown`), and `totals_by_owner` (arbitrary owner keys from `machine.toml` `temp_prefixes`, `.sweepsmith.toml` `owner`, or proven provider labels such as `"job <id>"` and `"worktree <name>"`, plus `"unattributed"` for items with `null`/blank owner; not pre-seeded, so `{}` on an empty scan, and sorted deterministically by `candidate_bytes` descending then key name) contains:
 
 | Key | Type | Description |
 |---|---|---|
