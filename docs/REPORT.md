@@ -84,6 +84,16 @@ Items emitted by `provider = "processes"` use `cls = "unknown"`, `category = "ot
 | `owner_state` | `string` | Ownership state: `"running"`, `"finished"`, `"removed"`, `"exists"`, `"unsure"`, or `"unknown"`. |
 | `flags` | `array[string]` | State flags from `{"orphan", "runaway", "idle-dev-server", "owned-running", "unknown-owner", "recent"}`. |
 
+## Exit codes
+
+`sweepsmith scan` exits with:
+
+| Code | Meaning |
+|---|---|
+| `0` | Scan completed (and `summary.candidate_bytes` is within `--fail-over-gb`, if set). |
+| `2` | Invalid CLI arguments (for example `--fail-over-gb` `<= 0`, non-numeric, `NaN`, or `inf`). |
+| `3` | `summary.candidate_bytes` is strictly greater than `N * 1024**3` when `--fail-over-gb N` is set (report is still written to stdout and `--save`, with one summary line on stderr). |
+
 ## Plan schema
 
 `sweepsmith plan --json` emits a read-only UTF-8 JSON object (`schema_version = 1`; no changes are made on disk) containing only items with `verdict = "candidate"` and `str(action.kind) != "report"`, after applying optional `--category`, `--min-age-days`, and `--min-size-mb` filters, sorted by `size_bytes` descending (ties broken by `path` and `id`).
