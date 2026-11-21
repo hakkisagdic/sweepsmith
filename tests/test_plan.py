@@ -459,6 +459,30 @@ class TestPlanCommand(helpers.SandboxTestCase):
         by_path = {entry["path"]: entry for entry in json_doc["plan"]}
         self.assertEqual(by_path["/wt/old-feature"]["category"], "worktrees")
 
+    def test_generated_at_matches_iso8601_utc_in_text_and_json(self) -> None:
+        iso_utc_re = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"
+        scan_root = self.work_dir / "generated-at"
+        scan_root.mkdir()
+
+        with self.subTest("text"):
+            rc_text, out_text, err_text = self.invoke_cli(
+                ["plan", "--root", str(scan_root)]
+            )
+            self.assertEqual(rc_text, 0, err_text)
+            header = out_text.splitlines()[0]
+            prefix = "sweepsmith plan (dry-run; no changes are made) - "
+            self.assertTrue(header.startswith(prefix), header)
+            text_ts = header[len(prefix) :]
+            self.assertRegex(text_ts, iso_utc_re)
+
+        with self.subTest("json"):
+            rc_json, out_json, err_json = self.invoke_cli(
+                ["plan", "--root", str(scan_root), "--json"]
+            )
+            self.assertEqual(rc_json, 0, err_json)
+            payload = json.loads(out_json)
+            self.assertRegex(payload["generated_at"], iso_utc_re)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -98,7 +98,7 @@ def build_plan_dict(
 ) -> dict[str, Any]:
     """Build the JSON-serializable plan payload."""
     item_tuple = tuple(items)
-    ts = generated_at or datetime.now(UTC).strftime("%Y-%m-%dT%H%M:%SZ")
+    ts = generated_at or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     total_bytes = sum(it.size_bytes for it in item_tuple)
     return {
         "schema_version": SCHEMA_VERSION,
@@ -135,7 +135,7 @@ def format_plan_text(
 ) -> str:
     """Render planned items as human-readable dry-run text."""
     item_tuple = tuple(items)
-    ts = generated_at or datetime.now(UTC).strftime("%Y-%m-%dT%H%M:%SZ")
+    ts = generated_at or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     lines: list[str] = [
         f"sweepsmith plan (dry-run; no changes are made) - {ts}",
     ]
