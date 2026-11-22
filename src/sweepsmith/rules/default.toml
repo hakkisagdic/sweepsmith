@@ -252,3 +252,14 @@ min_age_days = 7
 min_size_mb = 0
 action = "delete"
 rebuild = "terraform init"
+
+[[rule]]
+id = "dotnet-bin-obj"
+provider = "fs"
+find = { name = ["bin", "obj"], type = "dir", beside = ["*.csproj", "*.fsproj", "*.vbproj"], kind = "build" }
+class = "regenerable"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+min_age_days = 7
+min_size_mb = 0
+action = "delete"
+rebuild = "dotnet build"

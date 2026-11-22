@@ -1,8 +1,7 @@
 """Tests for ecosystem detection, marker matching, and symlink escape checks."""
 
-import os
-from pathlib import Path
 import unittest
+from pathlib import Path
 
 try:
     import helpers
@@ -44,6 +43,43 @@ class TestDetect(helpers.SandboxTestCase):
 
         found = find_present_markers(proj, ("package.json", "symlink.json"))
         self.assertEqual(found, (pkg,))
+
+    def test_find_present_markers_matches_glob_patterns(self) -> None:
+        proj = self.work_dir / "dotnet-proj"
+        proj.mkdir()
+        csproj = proj / "App.csproj"
+        csproj.write_text("<Project />", encoding="utf-8")
+        (proj / "README.md").write_text("# app", encoding="utf-8")
+        sub = proj / "sub"
+        sub.mkdir()
+        (sub / "Nested.csproj").write_text("<Project />", encoding="utf-8")
+        outside = self.tmp / "outside.csproj"
+        outside.write_text("<Project />", encoding="utf-8")
+        (proj / "Link.csproj").symlink_to(outside)
+
+        patterns = ("*.csproj", "*.fsproj", "*.vbproj")
+        self.assertEqual(find_present_markers(proj, patterns), (csproj,))
+
+        fsproj = proj / "Lib.fsproj"
+        fsproj.write_text("<Project />", encoding="utf-8")
+        vbproj = proj / "Mod.vbproj"
+        vbproj.write_text("<Project />", encoding="utf-8")
+        self.assertEqual(
+            find_present_markers(proj, patterns),
+            (csproj, fsproj, vbproj),
+        )
+
+    def test_find_present_markers_glob_no_match_returns_empty(self) -> None:
+        proj = self.work_dir / "no-dotnet"
+        proj.mkdir()
+        (proj / "README.md").write_text("# readme", encoding="utf-8")
+        (proj / "package.json").write_text("{}", encoding="utf-8")
+        (proj / "tool.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+
+        self.assertEqual(
+            find_present_markers(proj, ("*.csproj", "*.fsproj", "*.vbproj")),
+            (),
+        )
 
     def test_is_symlink_escaping_detects_relative_and_absolute_escapes(self) -> None:
         root = self.work_dir / "scan-root"

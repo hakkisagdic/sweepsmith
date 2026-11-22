@@ -46,9 +46,11 @@ class TestRules(helpers.SandboxTestCase):
             "next-build",
             "turbo-cache",
             "terraform-providers",
+            "dotnet-bin-obj",
         }
-        self.assertEqual(len(res.rules), 23)
+        self.assertEqual(len(res.rules), 24)
         self.assertEqual(set(by_id.keys()), expected_ids)
+        self.assertNotIn("dotnet-vs-cache", by_id)
 
         expected_regenerable_pack = {
             "pytest-cache": (
@@ -107,6 +109,52 @@ class TestRules(helpers.SandboxTestCase):
         uv = by_id["uv-cache"]
         self.assertEqual(uv.action.kind, ActionKind.COMMAND)
         self.assertEqual(uv.action.argv, ("uv", "cache", "prune"))
+
+        dotnet = by_id["dotnet-bin-obj"]
+        self.assertEqual(dotnet.provider, "fs")
+        self.assertEqual(dotnet.find.names, ("bin", "obj"))
+        self.assertEqual(dotnet.find.entry_type, "dir")
+        self.assertEqual(dotnet.find.beside, ("*.csproj", "*.fsproj", "*.vbproj"))
+        self.assertEqual(dotnet.find.kind, "build")
+        self.assertEqual(dotnet.cls, Cls.REGENERABLE)
+        self.assertEqual(dotnet.prove, expected_proofs)
+        self.assertEqual(dotnet.min_age_days, 7)
+        self.assertEqual(dotnet.min_size_mb, 0)
+        self.assertEqual(dotnet.action.kind, ActionKind.RMTREE)
+        self.assertEqual(dotnet.rebuild, "dotnet build")
+
+    def test_beside_glob_marker_loads_and_invalid_separator_rejected(self) -> None:
+        valid_toml = """
+[[rule]]
+id = "dotnet-glob"
+provider = "fs"
+find = { name = ["bin", "obj"], type = "dir", beside = ["*.csproj", "*.fsproj", "*.vbproj"], kind = "build" }
+class = "regenerable"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+min_age_days = 7
+min_size_mb = 0
+action = "delete"
+rebuild = "dotnet build"
+"""
+        ok_res = load_rules_text(valid_toml)
+        self.assertEqual(ok_res.errors, ())
+        self.assertEqual(len(ok_res.rules), 1)
+        self.assertEqual(
+            ok_res.rules[0].find.beside, ("*.csproj", "*.fsproj", "*.vbproj")
+        )
+
+        invalid_toml = """
+[[rule]]
+id = "bad-glob"
+provider = "fs"
+find = { name = "bin", type = "dir", beside = ["a/*.csproj"] }
+class = "regenerable"
+action = "delete"
+"""
+        bad_res = load_rules_text(invalid_toml)
+        self.assertEqual(bad_res.rules, ())
+        self.assertEqual(len(bad_res.errors), 1)
+        self.assertIn("find.beside marker 'a/*.csproj' is invalid", bad_res.errors[0])
 
     def test_valid_rule_with_all_fields(self) -> None:
         toml_text = """
