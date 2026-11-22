@@ -23,6 +23,7 @@ ALLOWED_MACHINE_KEYS = frozenset(
         "hot_hours",
         "temp_prefixes",
         "sessions",
+        "review_skip",
         "alarm_gb",
         "trash_advice_gb",
         "notify_cmd",
@@ -43,6 +44,7 @@ class MachineConfig:
     hot_hours: float = DEFAULT_HOT_HOURS
     temp_prefixes: dict[str, str] = field(default_factory=dict)
     sessions: tuple[str, ...] = ()
+    review_skip: tuple[str, ...] = ()
     alarm_gb: float = 60.0
     trash_advice_gb: float = 20.0
     notify_cmd: tuple[str, ...] = ()
@@ -177,6 +179,19 @@ def load_machine_config(
         else:
             _record_warning(warnings, f"machine config {cfg_path}: sessions must be a list of strings")
 
+    review_skip: tuple[str, ...] = ()
+    if "review_skip" in data:
+        raw_review_skip = data["review_skip"]
+        if isinstance(raw_review_skip, list) and all(
+            isinstance(s, str) and bool(s.strip().rstrip("/")) for s in raw_review_skip
+        ):
+            review_skip = tuple(s.strip().rstrip("/") for s in raw_review_skip)
+        else:
+            _record_warning(
+                warnings,
+                f"machine config {cfg_path}: review_skip must be a list of strings",
+            )
+
     alarm_gb = 60.0
     if "alarm_gb" in data:
         raw_alarm = data["alarm_gb"]
@@ -232,6 +247,7 @@ def load_machine_config(
         hot_hours=hot_hours,
         temp_prefixes=temp_prefixes,
         sessions=sessions,
+        review_skip=review_skip,
         alarm_gb=alarm_gb,
         trash_advice_gb=trash_advice_gb,
         notify_cmd=notify_cmd,
