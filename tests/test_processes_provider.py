@@ -17,8 +17,11 @@ import time
 import unittest
 from pathlib import Path
 
-import fakeproc
-import helpers
+try:
+    import fakeproc
+    import helpers
+except ImportError:  # pragma: no cover
+    from tests import fakeproc, helpers
 
 from sweepsmith.config import MachineConfig
 from sweepsmith.inuse import InUseChecker
@@ -240,6 +243,30 @@ class TestOrphans(ProcessTestCase):
         self.assertIn("owned by running launchd dev.example.worker", items[61001].verdict_label)
         self.assertEqual(items[61002].verdict, Verdict.CANDIDATE)
         self.assertEqual(items[61002].owner, "launchd dev.example.idle")
+
+    def test_malformed_plist_is_skipped_with_one_warning_and_the_scan_finishes(self) -> None:
+        cwd = self.folder("launchd-bad")
+        self.fake.set_launchctl("PID\tStatus\tLabel\n-\t0\tdev.example.idle\n")
+        agents = self.home / "Library" / "LaunchAgents"
+        agents.mkdir(parents=True)
+        (agents / "broken.plist").write_text("<?xml version='1.0'?><plist><dict><key>", encoding="utf-8")
+        (agents / "list.plist").write_bytes(plistlib.dumps(["not", "a", "dict"]))
+        program = ["/usr/bin/python3", f"{cwd}/job.py"]
+        (agents / "dev.example.idle.plist").write_bytes(
+            plistlib.dumps({"Label": "dev.example.idle", "ProgramArguments": program})
+        )
+        self.fake.set_ps([fakeproc.ps_row(61002, 1, " ".join(program), elapsed=3600)])
+        self.fake.set_lsof({61002: str(cwd)}, {})
+        ctx = self.ctx()
+        items = {
+            it.to_dict()["process"]["pid"]: it
+            for it in self.provider().scan(ctx)
+            if "process" in it.to_dict()
+        }
+        self.assertEqual(items[61002].owner, "launchd dev.example.idle")
+        broken = [w for w in ctx.warnings if "broken.plist" in w]
+        self.assertEqual(broken, ["skipped unreadable plist: Library/LaunchAgents/broken.plist"])
+        self.assertTrue(all(str(self.home) not in w for w in ctx.warnings))
 
     def test_failed_launchctl_makes_candidates_unsure(self) -> None:
         cwd = self.orphan()

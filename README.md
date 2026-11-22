@@ -68,3 +68,11 @@ PYTHONPATH=src python3 -m sweepsmith purge --older-than-hours 48 --i-know-purge-
 - **`sweepsmith purge --older-than-hours 48`**: permanently removes entries strictly inside `<state-dir>/quarantine` older than the threshold (`48` h default) and records purge entries in `manifest.jsonl` and `ledger.jsonl`. Disabled by default (exits `2` unless `purge_enabled = true` in `~/.config/sweepsmith/machine.toml` or `--i-know-purge-deletes` is passed).
 
 See [docs/REPORT.md](docs/REPORT.md) for the full JSON report, plan, manifest, and ledger schemas.
+
+## Running the tests
+
+```bash
+PYTHONPATH=src python3 -m unittest discover -s tests -t .
+```
+
+Works on Python 3.12 to 3.15 (`tests/` is a package). The repository has no CI configuration and no test setting in `pyproject.toml`, so this is the one documented command.
