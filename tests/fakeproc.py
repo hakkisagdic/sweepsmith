@@ -17,7 +17,10 @@ from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from pathlib import Path
 
-import helpers
+try:
+    import helpers
+except ImportError:  # pragma: no cover
+    from tests import helpers
 
 from sweepsmith.run import Runner
 

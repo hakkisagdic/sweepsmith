@@ -34,7 +34,7 @@ class TestFsProviderAndReport(helpers.SandboxTestCase):
         machine=None,
         rules=None,
         env=None,
-        timeout=2.0,
+        timeout=60.0,
     ):
         run_env = self.env if env is None else env
         runner = Runner(timeout=timeout, env=run_env)

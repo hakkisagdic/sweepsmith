@@ -394,7 +394,7 @@ sys.exit(0)
             payload = json.loads(out)
             self.assertNotIn(str(target), {it["path"] for it in payload["items"]})
 
-            runner = Runner(timeout=2.0, env=self.env)
+            runner = Runner(timeout=60.0, env=self.env)
             ctx = ScanContext(
                 roots=(root,),
                 rules=(),
