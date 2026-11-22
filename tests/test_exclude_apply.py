@@ -214,7 +214,7 @@ class ExcludeApplyPurgeTests(helpers.SandboxTestCase):
         for kind, entry in self._alias_entries().items():
             with self.subTest(kind=kind):
                 ex = self._write_list(f"deny-{kind}.txt", entry)
-                rc, payload, err = self._apply(plan, "--exclude-file", str(ex))
+                _rc, payload, err = self._apply(plan, "--exclude-file", str(ex))
                 res = self._by_path(payload)[str(self.projects["alpha"] / "target")]
                 self.assertEqual(res["status"], "skipped", err)
                 self.assertEqual(res["reason"], EXPECTED_REASON)
@@ -233,7 +233,7 @@ class ExcludeApplyPurgeTests(helpers.SandboxTestCase):
         for kind, entry in self._alias_entries().items():
             with self.subTest(kind=kind):
                 ex = self._write_list(f"deny-{kind}.txt", entry)
-                rc, payload, err = self._purge("--exclude-file", str(ex))
+                _rc, payload, err = self._purge("--exclude-file", str(ex))
                 res = {r["original_path"]: r for r in payload["results"]}
                 self.assertEqual(res[alpha_o]["status"], "skipped", err)
                 self.assertEqual(res[alpha_o]["reason"], EXPECTED_REASON)
