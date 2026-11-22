@@ -55,6 +55,8 @@ Every bucket under `totals_by_category` (`deps/build`, `caches`, `temp`, `logs`,
 | `path` | `string` | Filesystem path or provider object reference. |
 | `size_bytes` | `integer` | Measured size in bytes (`0` when unmeasured, unsure, or unfollowed symlink). |
 | `age_days` | `number` | Age in days computed from the newest mtime of the item and any required marker files. |
+| `activity_days` | `number \| null` | Project/unit activity age in days (newest of git commit time and non-artifact file mtime, rounded to 3 decimal places), or `null` when untiered, not applicable, or unknown. |
+| `tier` | `string \| null` | Activity tier (`"cache"`, `"build-other-config"`, or `"deps-build"`) for repo-bound rules, or `null` for untiered items. |
 | `owner` | `string \| null` | Configured owner name (from `machine.toml` `temp_prefixes`, `.sweepsmith.toml`, or job/worktree ownership proof), or `null`. |
 | `cls` | `string` | Safety class: `"regenerable"`, `"authored"`, `"foreign"`, or `"unknown"`. |
 | `verdict` | `string` | Engine decision: `"candidate"` or `"keep"`. |

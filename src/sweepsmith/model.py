@@ -82,6 +82,8 @@ class Item:
     undo: str
     rule_id: str | None = field(default=None, kw_only=True)
     category: str | None = field(default=None, kw_only=True)
+    tier: str | None = field(default=None, kw_only=True)
+    activity_days: float | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "cls", Cls(self.cls))
@@ -92,6 +94,8 @@ class Item:
             raise ValueError("size_bytes must be non-negative")
         if self.age_days < 0:
             raise ValueError("age_days must be non-negative")
+        if self.activity_days is not None and self.activity_days < 0:
+            raise ValueError("activity_days must be non-negative")
 
     @property
     def ref(self) -> str:
@@ -115,6 +119,10 @@ class Item:
             "path": self.path,
             "size_bytes": self.size_bytes,
             "age_days": round(self.age_days, 3),
+            "activity_days": (
+                round(self.activity_days, 3) if self.activity_days is not None else None
+            ),
+            "tier": self.tier,
             "owner": self.owner,
             "cls": str(self.cls),
             "verdict": str(self.verdict),
@@ -152,6 +160,8 @@ class ScanContext:
     timings: dict[str, float] = field(default_factory=dict)
     not_scanned: list[str] = field(default_factory=list)
     _worktree_hot_cache: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+    _activity_cache: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+    _git_ignore_cache: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
 
 __all__ = [

@@ -316,11 +316,18 @@ def format_text(report: ScanReport) -> str:
     else:
         for item in report.items:
             cat = item.category or category_for_kind(item.kind)
+            tier_part = f" tier={item.tier}" if item.tier else ""
+            activity_part = (
+                f" activity={item.activity_days:.1f}d"
+                if item.activity_days is not None
+                else ""
+            )
             owner_part = f" owner={item.owner}" if item.owner else ""
             undo_part = f" undo={item.undo!r}" if item.undo else ""
             lines.append(
                 f"  [{item.verdict_label}] {item.cls} {cat} "
-                f"{format_bytes(item.size_bytes)} {item.age_days:.1f}d{owner_part} "
+                f"{format_bytes(item.size_bytes)} {item.age_days:.1f}d"
+                f"{tier_part}{activity_part}{owner_part} "
                 f"{item.path}{undo_part}"
             )
 

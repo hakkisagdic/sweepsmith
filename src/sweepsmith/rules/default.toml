@@ -5,7 +5,8 @@ id = "node-deps"
 provider = "fs"
 find = { name = "node_modules", type = "dir", beside = ["package.json"], kind = "deps" }
 class = "regenerable"
-prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+tier = "deps-build"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present", "git_ignored"]
 min_age_days = 7
 min_size_mb = 50
 action = "delete"
@@ -16,7 +17,8 @@ id = "python-venv"
 provider = "fs"
 find = { name = [".venv", "venv"], type = "dir", beside = ["pyproject.toml", "requirements.txt", "setup.py", "setup.cfg", "Pipfile"], kind = "deps" }
 class = "regenerable"
-prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+tier = "deps-build"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present", "git_ignored"]
 min_age_days = 7
 min_size_mb = 0
 action = "delete"
@@ -27,7 +29,8 @@ id = "python-pycache"
 provider = "fs"
 find = { name = "__pycache__", type = "dir", kind = "build" }
 class = "regenerable"
-prove = ["not_open", "not_symlink", "inside_root"]
+tier = "cache"
+prove = ["not_open", "not_symlink", "inside_root", "git_ignored"]
 min_age_days = 7
 min_size_mb = 0
 action = "delete"
@@ -38,7 +41,8 @@ id = "rust-target"
 provider = "fs"
 find = { name = "target", type = "dir", beside = ["Cargo.toml"], kind = "build" }
 class = "regenerable"
-prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+tier = "build-other-config"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present", "git_ignored"]
 min_age_days = 7
 min_size_mb = 0
 action = "delete"
@@ -49,7 +53,8 @@ id = "gradle-cache"
 provider = "fs"
 find = { name = ".gradle", type = "dir", beside = ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"], kind = "build" }
 class = "regenerable"
-prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+tier = "cache"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present", "git_ignored"]
 min_age_days = 7
 min_size_mb = 0
 action = "delete"
@@ -60,7 +65,8 @@ id = "project-build-dist"
 provider = "fs"
 find = { name = ["build", "dist"], type = "dir", beside = ["package.json", "pyproject.toml", "setup.py", "Cargo.toml", "build.gradle", "build.gradle.kts", "CMakeLists.txt"], kind = "build" }
 class = "regenerable"
-prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+tier = "build-other-config"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present", "git_ignored"]
 min_age_days = 7
 min_size_mb = 10
 action = "delete"
@@ -192,7 +198,8 @@ id = "pytest-cache"
 provider = "fs"
 find = { name = ".pytest_cache", type = "dir", beside = ["pyproject.toml", "setup.py", "setup.cfg", "pytest.ini"], kind = "caches" }
 class = "regenerable"
-prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+tier = "cache"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present", "git_ignored"]
 min_age_days = 7
 min_size_mb = 0
 action = "delete"
@@ -203,7 +210,8 @@ id = "mypy-cache"
 provider = "fs"
 find = { name = ".mypy_cache", type = "dir", beside = ["pyproject.toml", "mypy.ini"], kind = "caches" }
 class = "regenerable"
-prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+tier = "cache"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present", "git_ignored"]
 min_age_days = 7
 min_size_mb = 0
 action = "delete"
@@ -214,7 +222,8 @@ id = "ruff-cache"
 provider = "fs"
 find = { name = ".ruff_cache", type = "dir", beside = ["pyproject.toml", "ruff.toml"], kind = "caches" }
 class = "regenerable"
-prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+tier = "cache"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present", "git_ignored"]
 min_age_days = 7
 min_size_mb = 0
 action = "delete"
@@ -225,7 +234,8 @@ id = "next-build"
 provider = "fs"
 find = { name = ".next", type = "dir", beside = ["package.json"], kind = "build" }
 class = "regenerable"
-prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+tier = "build-other-config"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present", "git_ignored"]
 min_age_days = 7
 min_size_mb = 0
 action = "delete"
@@ -236,7 +246,8 @@ id = "turbo-cache"
 provider = "fs"
 find = { name = ".turbo", type = "dir", beside = ["package.json", "turbo.json"], kind = "caches" }
 class = "regenerable"
-prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+tier = "cache"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present", "git_ignored"]
 min_age_days = 7
 min_size_mb = 0
 action = "delete"
@@ -247,7 +258,8 @@ id = "terraform-providers"
 provider = "fs"
 find = { name = ".terraform", type = "dir", beside = ["main.tf"], kind = "deps" }
 class = "regenerable"
-prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+tier = "deps-build"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present", "git_ignored"]
 min_age_days = 7
 min_size_mb = 0
 action = "delete"
@@ -258,7 +270,8 @@ id = "dotnet-bin-obj"
 provider = "fs"
 find = { name = ["bin", "obj"], type = "dir", beside = ["*.csproj", "*.fsproj", "*.vbproj"], kind = "build" }
 class = "regenerable"
-prove = ["not_open", "not_symlink", "inside_root", "marker_present"]
+tier = "build-other-config"
+prove = ["not_open", "not_symlink", "inside_root", "marker_present", "git_ignored"]
 min_age_days = 7
 min_size_mb = 0
 action = "delete"

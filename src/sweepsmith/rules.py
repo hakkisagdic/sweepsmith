@@ -18,6 +18,7 @@ ALLOWED_RULE_KEYS = frozenset(
         "provider",
         "find",
         "class",
+        "tier",
         "prove",
         "min_age_days",
         "min_size_mb",
@@ -28,7 +29,10 @@ ALLOWED_RULE_KEYS = frozenset(
 ALLOWED_FIND_KEYS = frozenset({"name", "subpath", "type", "beside", "kind"})
 ALLOWED_PROVIDERS = frozenset({"fs", "git", "docker", "models", "mole"})
 ALLOWED_ENTRY_TYPES = frozenset({"dir", "file", "any"})
-ALLOWED_PROOFS = frozenset({"not_open", "not_symlink", "inside_root", "marker_present"})
+ALLOWED_PROOFS = frozenset(
+    {"not_open", "not_symlink", "inside_root", "marker_present", "git_ignored"}
+)
+ALLOWED_TIERS = frozenset({"cache", "build-other-config", "deps-build"})
 ALLOWED_KINDS = frozenset({"deps", "build", "caches", "temp", "scratch", "logs", "other"})
 DEFAULT_PROOFS: tuple[str, ...] = ("not_open", "not_symlink", "inside_root")
 
@@ -57,6 +61,7 @@ class Rule:
     min_size_mb: float
     action: ActionSpec
     rebuild: str = ""
+    tier: str | None = None
 
 
 @dataclass(frozen=True)
@@ -249,6 +254,15 @@ def _parse_rule(raw_rule: Any, *, index: int, seen_ids: set[str]) -> Rule:
     if not isinstance(rebuild, str):
         raise ValueError(f"rule {rule_id!r}: 'rebuild' must be a string")
 
+    tier: str | None = None
+    if "tier" in raw_rule:
+        raw_tier = raw_rule["tier"]
+        if not isinstance(raw_tier, str) or raw_tier not in ALLOWED_TIERS:
+            raise ValueError(
+                f"rule {rule_id!r}: tier must be one of {sorted(ALLOWED_TIERS)}, got {raw_tier!r}"
+            )
+        tier = raw_tier
+
     seen_ids.add(rule_id)
     return Rule(
         id=rule_id,
@@ -260,6 +274,7 @@ def _parse_rule(raw_rule: Any, *, index: int, seen_ids: set[str]) -> Rule:
         min_size_mb=min_size_mb,
         action=action,
         rebuild=rebuild,
+        tier=tier,
     )
 
 
@@ -321,6 +336,7 @@ __all__ = [
     "ALLOWED_PROOFS",
     "ALLOWED_PROVIDERS",
     "ALLOWED_RULE_KEYS",
+    "ALLOWED_TIERS",
     "DEFAULT_PROOFS",
     "FindSpec",
     "Rule",

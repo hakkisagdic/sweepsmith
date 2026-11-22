@@ -31,6 +31,8 @@ MiB = 1024 * 1024
 class TestMachineConfigRootsAndReportOnly(helpers.SandboxTestCase):
     def test_valid_roots_report_only_worktree_roots_and_hot_hours(self) -> None:
         self.assertEqual(MachineConfig().hot_hours, 3.0)
+        self.assertEqual(MachineConfig().warm_days, 3.0)
+        self.assertEqual(MachineConfig().idle_days, 14.0)
 
         machine_file = self.config_dir / "machine.toml"
         machine_file.write_text(
@@ -39,6 +41,8 @@ roots = ["~/.lane-store/wt", "/tmp/shared"]
 report_only = ["/tmp/abs/*", "~/other/*", "rel-other/*"]
 worktree_roots = ["~/.lane-store/wt"]
 hot_hours = 6
+warm_days = 2.5
+idle_days = 10
 """,
             encoding="utf-8",
         )
@@ -59,6 +63,16 @@ hot_hours = 6
         )
         self.assertEqual(cfg.worktree_roots, (self.home / ".lane-store" / "wt",))
         self.assertEqual(cfg.hot_hours, 6.0)
+        self.assertEqual(cfg.warm_days, 2.5)
+        self.assertEqual(cfg.idle_days, 10.0)
+
+        zero_file = self.config_dir / "zero-activity.toml"
+        zero_file.write_text("warm_days = 0\nidle_days = 0\n", encoding="utf-8")
+        zero_warnings: list[str] = []
+        zero_cfg = load_machine_config(zero_file, home=self.home, warnings=zero_warnings)
+        self.assertEqual(zero_warnings, [])
+        self.assertEqual(zero_cfg.warm_days, 0.0)
+        self.assertEqual(zero_cfg.idle_days, 0.0)
 
     def test_invalid_report_only_worktree_roots_and_hot_hours_warn_without_crash(
         self,
@@ -105,6 +119,29 @@ hot_hours = 6
                 self.assertEqual(hot_cfg.hot_hours, 3.0)
                 self.assertEqual(len(hot_warnings), 1)
                 self.assertIn("hot_hours", hot_warnings[0])
+
+        for key, default_val in (("warm_days", 3.0), ("idle_days", 14.0)):
+            for idx, bad_val in enumerate(("true", "-1", '"bad"', "nan", "inf")):
+                with self.subTest(key=key, case=idx):
+                    bad_file = self.config_dir / f"bad-{key}-{idx}.toml"
+                    bad_file.write_text(f"{key} = {bad_val}\n", encoding="utf-8")
+                    bad_warnings: list[str] = []
+                    bad_cfg = load_machine_config(
+                        bad_file, home=self.home, warnings=bad_warnings
+                    )
+                    self.assertEqual(getattr(bad_cfg, key), default_val)
+                    self.assertEqual(len(bad_warnings), 1)
+                    self.assertIn(key, bad_warnings[0])
+
+        activity_table = self.config_dir / "activity-table.toml"
+        activity_table.write_text("[activity]\nwarm_days = 5\n", encoding="utf-8")
+        tbl_warnings: list[str] = []
+        tbl_cfg = load_machine_config(
+            activity_table, home=self.home, warnings=tbl_warnings
+        )
+        self.assertEqual(tbl_cfg.warm_days, 3.0)
+        self.assertEqual(len(tbl_warnings), 1)
+        self.assertIn("activity", tbl_warnings[0])
 
 
 class TestDotFolderRootsReportOnlyAndHotWorktrees(helpers.SandboxTestCase):
@@ -173,7 +210,7 @@ sys.exit(0)
         proj_dir: Path,
         *,
         size_bytes: int = 55 * MiB,
-        age_days: float = 10.0,
+        age_days: float = 20.0,
     ) -> Path:
         self.write_sized_file(proj_dir / "package.json", 64, age_days=age_days)
         self.write_sized_file(
@@ -260,13 +297,18 @@ sys.exit(0)
         wt_unmerged = fake.add_worktree(
             wt_root / "w-unmerged", new_branch="feat-unmerged"
         )
-        fake.commit_file("package.json", '{"name":"proj-a"}\n', cwd=wt_unmerged)
+        fake.commit_file(
+            "package.json",
+            '{"name":"proj-a"}\n',
+            cwd=wt_unmerged,
+            commit_ts=self.now - 20 * 86400,
+        )
         self.write_sized_file(
             wt_unmerged / "node_modules" / "pkg" / "bundle.bin",
             55 * MiB,
-            age_days=10,
+            age_days=20,
         )
-        fake.set_age_hours(wt_unmerged, 240.0, now=self.now)
+        fake.set_age_hours(wt_unmerged, 480.0, now=self.now)
 
         rc_git, out_git, err_git = self._invoke_cli(
             [
@@ -364,8 +406,8 @@ sys.exit(0)
 
     def test_check3_report_only_globs_precedence_and_report_totals(self) -> None:
         other_root = self.home / "other"
-        p1 = self._make_node_project(other_root / "p1", size_bytes=55 * MiB, age_days=10)
-        p10 = self._make_node_project(other_root / "p10", size_bytes=55 * MiB, age_days=10)
+        p1 = self._make_node_project(other_root / "p1", size_bytes=55 * MiB, age_days=20)
+        p10 = self._make_node_project(other_root / "p10", size_bytes=55 * MiB, age_days=20)
         p2_fresh = self._make_node_project(
             other_root / "p2", size_bytes=55 * MiB, age_days=1
         )
@@ -409,10 +451,11 @@ sys.exit(0)
                 it_p10 = by_path[str(p10 / "node_modules")]
                 self.assertEqual(it_p10["verdict"], "candidate")
 
-                # Stronger keep reason (recent) wins over report_only
+                # Stronger keep reason (active) wins over report_only
                 it_p2 = by_path[str(p2_fresh / "node_modules")]
                 self.assertEqual(it_p2["verdict"], "keep")
-                self.assertTrue(it_p2["reason"].startswith("recent"))
+                self.assertTrue(it_p2["reason"].startswith("active ("))
+                self.assertNotIn("report only", it_p2["reason"])
 
                 self.assertEqual(
                     payload["report_only"],
@@ -464,31 +507,31 @@ sys.exit(0)
     def test_check4_worktree_hot_check_custom_hot_hours_and_process_cwd(self) -> None:
         wt_root = self.home / ".lane-store" / "wt"
 
-        # Hot worktree: artifacts are old (10d) and large, one source file edited 10m ago
-        w_hot = self._make_node_project(wt_root / "w-hot", size_bytes=55 * MiB, age_days=10)
-        self.write_sized_file(w_hot / "pyproject.toml", 64, age_days=10)
-        self.write_sized_file(w_hot / ".venv" / "lib" / "mod.py", 4096, age_days=10)
-        self.write_sized_file(w_hot / "dist" / "app.js", 12 * MiB, age_days=10)
-        self.set_tree_age(w_hot, 10)
+        # Hot worktree: artifacts are old (20d) and large, one source file edited 10m ago
+        w_hot = self._make_node_project(wt_root / "w-hot", size_bytes=55 * MiB, age_days=20)
+        self.write_sized_file(w_hot / "pyproject.toml", 64, age_days=20)
+        self.write_sized_file(w_hot / ".venv" / "lib" / "mod.py", 4096, age_days=20)
+        self.write_sized_file(w_hot / "dist" / "app.js", 12 * MiB, age_days=20)
+        self.set_tree_age(w_hot, 20)
         self.write_sized_file(w_hot / "src" / "edit.py", 128, age_days=10.0 / 1440.0)
 
-        # 2h-old edit worktree: candidate with hot_hours=1, keep (lane hot) with hot_hours=3
+        # 2h-old edit worktree: candidate with hot_hours=1 (and warm_days=0/idle_days=0), keep (lane hot) with hot_hours=3
         w_two_hr = self._make_node_project(
-            wt_root / "w-two-hr", size_bytes=55 * MiB, age_days=10
+            wt_root / "w-two-hr", size_bytes=55 * MiB, age_days=20
         )
         self.write_sized_file(w_two_hr / "src" / "recent.py", 128, age_days=2.0 / 24.0)
 
         # Worktrees with active process cwd (sibling subdir and worktree root)
         w_cwd_sub = self._make_node_project(
-            wt_root / "w-cwd-sub", size_bytes=55 * MiB, age_days=10
+            wt_root / "w-cwd-sub", size_bytes=55 * MiB, age_days=20
         )
         (w_cwd_sub / "src").mkdir(parents=True, exist_ok=True)
-        self.set_tree_age(w_cwd_sub, 10)
+        self.set_tree_age(w_cwd_sub, 20)
 
         w_cwd_root = self._make_node_project(
-            wt_root / "w-cwd-root", size_bytes=55 * MiB, age_days=10
+            wt_root / "w-cwd-root", size_bytes=55 * MiB, age_days=20
         )
-        self.set_tree_age(w_cwd_root, 10)
+        self.set_tree_age(w_cwd_root, 20)
 
         custom_bin = self._make_cwd_lsof_bin(
             "cwd-lsof-bin",
@@ -537,10 +580,10 @@ sys.exit(0)
             self.assertEqual(it_cwd["verdict"], "keep")
             self.assertIn("in use", it_cwd["reason"])
 
-        # With hot_hours = 1, the 2h-old edit worktree is cold -> candidate
+        # With hot_hours = 1 (and activity thresholds disabled), the 2h-old edit worktree is cold -> candidate
         mc_1h = self.config_dir / "wt-1h.toml"
         mc_1h.write_text(
-            'worktree_roots = ["~/.lane-store/wt"]\nhot_hours = 1\n',
+            'worktree_roots = ["~/.lane-store/wt"]\nhot_hours = 1\nwarm_days = 0\nidle_days = 0\n',
             encoding="utf-8",
         )
         rc_1, out_1, err_1 = self._invoke_cli(
@@ -572,19 +615,19 @@ sys.exit(0)
         wt_root = self.home / ".lane-store" / "wt"
         other_root = self.home / "other"
 
-        w_cold = self._make_node_project(wt_root / "w1", size_bytes=55 * MiB, age_days=10)
+        w_cold = self._make_node_project(wt_root / "w1", size_bytes=55 * MiB, age_days=20)
         p_report_only = self._make_node_project(
-            other_root / "p1", size_bytes=55 * MiB, age_days=10
+            other_root / "p1", size_bytes=55 * MiB, age_days=20
         )
         w_hot = self._make_node_project(
-            wt_root / "w-hot", size_bytes=55 * MiB, age_days=10
+            wt_root / "w-hot", size_bytes=55 * MiB, age_days=20
         )
         self.write_sized_file(w_hot / "src" / "edit.py", 128, age_days=10.0 / 1440.0)
         w_cwd = self._make_node_project(
-            wt_root / "w-cwd", size_bytes=55 * MiB, age_days=10
+            wt_root / "w-cwd", size_bytes=55 * MiB, age_days=20
         )
         (w_cwd / "src").mkdir(parents=True, exist_ok=True)
-        self.set_tree_age(w_cwd, 10)
+        self.set_tree_age(w_cwd, 20)
 
         custom_bin = self._make_cwd_lsof_bin(
             "plan-cwd-bin",
@@ -645,8 +688,8 @@ sys.exit(0)
     ) -> None:
         wt_root = self.home / ".lane-store" / "wt"
         other_root = self.home / "other"
-        self._make_node_project(wt_root / "w1", size_bytes=55 * MiB, age_days=10)
-        self._make_node_project(other_root / "p1", size_bytes=55 * MiB, age_days=10)
+        self._make_node_project(wt_root / "w1", size_bytes=55 * MiB, age_days=20)
+        self._make_node_project(other_root / "p1", size_bytes=55 * MiB, age_days=20)
 
         machine_file = self.config_dir / "ro-snapshot.toml"
         machine_file.write_text(

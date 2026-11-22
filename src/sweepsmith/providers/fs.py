@@ -50,6 +50,7 @@ class _PendingCandidate:
     repo_config: RepoConfig | None
     repo_rel_path: str | None
     markers_ok: bool = True
+    tier: str | None = None
 
 
 def _measure_du_bytes(path: Path, ctx: ScanContext) -> tuple[int | None, str | None]:
@@ -386,6 +387,7 @@ class FsProvider:
                     repo_rel_path=cand.repo_rel_path,
                     is_symlink_entry=False,
                     markers_ok=cand.markers_ok,
+                    tier=cand.tier,
                 )
             )
 
@@ -562,6 +564,7 @@ class FsProvider:
                             repo_config=active_repo_cfg,
                             repo_rel_path=repo_rel,
                             is_symlink_entry=True,
+                            tier=matched_rule.tier if matched_rule is not None else None,
                         )
                     )
                 continue
@@ -640,6 +643,7 @@ class FsProvider:
                         repo_config=active_repo_cfg,
                         repo_rel_path=repo_rel,
                         markers_ok=markers_ok,
+                        tier=rule.tier,
                     )
                 )
                 continue

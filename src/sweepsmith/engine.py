@@ -10,8 +10,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic as _monotonic
 
+from sweepsmith.activity import (
+    check_git_ignored,
+    repo_activity,
+)
 from sweepsmith.config import (
     DEFAULT_HOT_HOURS,
+    DEFAULT_IDLE_DAYS,
+    DEFAULT_WARM_DAYS,
     RepoConfig,
     default_machine_config_path,
     matches_repo_glob,
@@ -502,6 +508,7 @@ def evaluate_fs_candidate(
     repo_rel_path: str | None = None,
     is_symlink_entry: bool | None = None,
     markers_ok: bool = True,
+    tier: str | None = None,
 ) -> Item:
     """Apply safety proofs, unsure fail-closed checks, repo keeps, and thresholds."""
     path_str = os.fspath(path)
@@ -513,6 +520,7 @@ def evaluate_fs_candidate(
     newest_mtime = max(all_mtimes) if all_mtimes else ctx.now
     age_days = max(0.0, (ctx.now - newest_mtime) / 86400.0)
     safe_size = 0 if size_bytes is None else max(0, int(size_bytes))
+    activity_days: float | None = None
 
     def make_keep(
         reason: str,
@@ -536,6 +544,8 @@ def evaluate_fs_candidate(
             undo=undo,
             rule_id=rule_id,
             category=category,
+            tier=tier,
+            activity_days=activity_days,
         )
 
     extra_protected = getattr(ctx.machine, "protected", ())
@@ -604,6 +614,48 @@ def evaluate_fs_candidate(
             if hot_status.is_hot:
                 return make_keep("lane hot")
 
+    if "git_ignored" in prove:
+        ig = check_git_ignored(path, ctx)
+        if ig.ignored is None:
+            reason = ig.unsure_reason or "git check-ignore failed"
+            if not reason.startswith("unsure: "):
+                reason = f"unsure: {reason}"
+            return make_keep(reason)
+        if not ig.ignored:
+            return make_keep("not git-ignored")
+
+    if tier is not None:
+        act = repo_activity(path, ctx)
+        activity_days = act.days
+        if activity_days is None:
+            return make_keep("unsure: activity unknown")
+
+        hot_hours = float(getattr(ctx.machine, "hot_hours", DEFAULT_HOT_HOURS))
+        warm_days = float(getattr(ctx.machine, "warm_days", DEFAULT_WARM_DAYS))
+        idle_days = float(getattr(ctx.machine, "idle_days", DEFAULT_IDLE_DAYS))
+        activity_hours = activity_days * 24.0
+
+        if hot_hours > 0 and activity_hours <= hot_hours:
+            return make_keep(
+                f"hot ({activity_hours:.1f}h <= {hot_hours:g}h, tier {tier})"
+            )
+        if activity_days < idle_days:
+            if tier == "deps-build":
+                return make_keep(
+                    f"active ({activity_days:.1f}d < {idle_days:g}d, tier {tier})"
+                )
+            if activity_days < warm_days:
+                if tier == "build-other-config":
+                    return make_keep(
+                        f"active ({activity_days:.1f}d < {warm_days:g}d, tier {tier})"
+                    )
+                if tier != "cache":
+                    return make_keep(f"unsure: unknown tier {tier!r}")
+            elif tier not in ("cache", "build-other-config"):
+                return make_keep(f"unsure: unknown tier {tier!r}")
+        elif tier not in ("cache", "build-other-config", "deps-build"):
+            return make_keep(f"unsure: unknown tier {tier!r}")
+
     if age_days < min_age_days:
         return make_keep(f"recent ({age_days:.1f}d < {min_age_days:g}d)")
 
@@ -640,6 +692,8 @@ def evaluate_fs_candidate(
         undo=undo,
         rule_id=rule_id,
         category=category,
+        tier=tier,
+        activity_days=activity_days,
     )
 
 

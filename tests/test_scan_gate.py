@@ -30,13 +30,13 @@ class TestScanFailOverGbGate(helpers.SandboxTestCase):
         self, scan_root: Path, name: str = "stale-app", *, size_bytes: int = 60 * MiB
     ) -> Path:
         proj = scan_root / name
-        self.write_sized_file(proj / "package.json", 64, age_days=10)
+        self.write_sized_file(proj / "package.json", 64, age_days=20)
         self.write_sized_file(
             proj / "node_modules" / "pkg" / "bundle.bin",
             size_bytes,
-            age_days=10,
+            age_days=20,
         )
-        self.set_tree_age(proj, 10)
+        self.set_tree_age(proj, 20)
         return proj
 
     def _run_scan_cli(self, scan_root: Path, *extra_args: str) -> tuple[int, str, str]:

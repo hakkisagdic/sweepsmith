@@ -13,6 +13,8 @@ from typing import Any
 
 
 DEFAULT_HOT_HOURS = 3.0
+DEFAULT_WARM_DAYS = 3.0
+DEFAULT_IDLE_DAYS = 14.0
 
 ALLOWED_MACHINE_KEYS = frozenset(
     {
@@ -21,6 +23,8 @@ ALLOWED_MACHINE_KEYS = frozenset(
         "report_only",
         "worktree_roots",
         "hot_hours",
+        "warm_days",
+        "idle_days",
         "temp_prefixes",
         "sessions",
         "review_skip",
@@ -42,6 +46,8 @@ class MachineConfig:
     report_only: tuple[str, ...] = ()
     worktree_roots: tuple[Path, ...] = ()
     hot_hours: float = DEFAULT_HOT_HOURS
+    warm_days: float = DEFAULT_WARM_DAYS
+    idle_days: float = DEFAULT_IDLE_DAYS
     temp_prefixes: dict[str, str] = field(default_factory=dict)
     sessions: tuple[str, ...] = ()
     review_skip: tuple[str, ...] = ()
@@ -80,6 +86,31 @@ def _expand_user_path(raw: str, home: Path) -> Path:
 def _record_warning(warnings: list[str] | None, message: str) -> None:
     if warnings is not None:
         warnings.append(message)
+
+
+def _parse_non_negative_machine_float(
+    data: dict[str, Any],
+    *,
+    field_name: str,
+    default: float,
+    cfg_path: Path,
+    warnings: list[str] | None,
+) -> float:
+    if field_name not in data:
+        return default
+    raw_val = data[field_name]
+    if (
+        not isinstance(raw_val, bool)
+        and isinstance(raw_val, (int, float))
+        and math.isfinite(float(raw_val))
+        and float(raw_val) >= 0
+    ):
+        return float(raw_val)
+    _record_warning(
+        warnings,
+        f"machine config {cfg_path}: invalid {field_name}, using {default:g}",
+    )
+    return default
 
 
 def load_machine_config(
@@ -141,21 +172,27 @@ def load_machine_config(
         warnings=warnings,
     )
 
-    hot_hours = DEFAULT_HOT_HOURS
-    if "hot_hours" in data:
-        raw_hot = data["hot_hours"]
-        if (
-            not isinstance(raw_hot, bool)
-            and isinstance(raw_hot, (int, float))
-            and math.isfinite(float(raw_hot))
-            and float(raw_hot) >= 0
-        ):
-            hot_hours = float(raw_hot)
-        else:
-            _record_warning(
-                warnings,
-                f"machine config {cfg_path}: invalid hot_hours, using {DEFAULT_HOT_HOURS:g}",
-            )
+    hot_hours = _parse_non_negative_machine_float(
+        data,
+        field_name="hot_hours",
+        default=DEFAULT_HOT_HOURS,
+        cfg_path=cfg_path,
+        warnings=warnings,
+    )
+    warm_days = _parse_non_negative_machine_float(
+        data,
+        field_name="warm_days",
+        default=DEFAULT_WARM_DAYS,
+        cfg_path=cfg_path,
+        warnings=warnings,
+    )
+    idle_days = _parse_non_negative_machine_float(
+        data,
+        field_name="idle_days",
+        default=DEFAULT_IDLE_DAYS,
+        cfg_path=cfg_path,
+        warnings=warnings,
+    )
 
     temp_prefixes: dict[str, str] = {}
     raw_prefixes = data.get("temp_prefixes", {})
@@ -245,6 +282,8 @@ def load_machine_config(
         report_only=report_only,
         worktree_roots=worktree_roots,
         hot_hours=hot_hours,
+        warm_days=warm_days,
+        idle_days=idle_days,
         temp_prefixes=temp_prefixes,
         sessions=sessions,
         review_skip=review_skip,
@@ -497,6 +536,8 @@ __all__ = [
     "ALLOWED_MACHINE_KEYS",
     "ALLOWED_REPO_KEYS",
     "DEFAULT_HOT_HOURS",
+    "DEFAULT_IDLE_DAYS",
+    "DEFAULT_WARM_DAYS",
     "MachineConfig",
     "RepoConfig",
     "default_machine_config_path",
