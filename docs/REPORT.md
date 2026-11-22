@@ -9,7 +9,7 @@
 | `schema_version` | `integer` | Report schema version (currently `1`). |
 | `generated_at` | `string` | UTC ISO-8601 timestamp (`YYYY-MM-DDTHH:MM:SSZ`). |
 | `roots` | `array[string]` | Scanned root paths supplied via `--root`, `machine.toml`, or working directory. |
-| `warnings` | `array[string]` | Non-fatal warnings encountered during rule loading, config validation, or scanning (for example an ignored `.sweepsmith.toml`). |
+| `warnings` | `array[string]` | Non-fatal warnings encountered during rule loading, config validation, or scanning (for example an ignored `.sweepsmith.toml`). A provider that raises is recorded as `provider_error: <name>: <ExceptionClass>` (no message text) and the scan goes on with the other providers; a LaunchAgents plist that cannot be parsed is skipped with `skipped unreadable plist: <path relative to home>`. Neither changes the exit code. |
 | `summary` | `object` | Aggregate item and byte counts across the entire scan. |
 | `totals_by_category` | `object` | Map from category name to bucket totals. |
 | `totals_by_class` | `object` | Map from safety class name to bucket totals. |

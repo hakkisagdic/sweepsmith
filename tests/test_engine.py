@@ -561,6 +561,41 @@ class TestEngine(helpers.SandboxTestCase):
         items = scan_all(ctx, providers=[BadProvider()])
         self.assertEqual(items, [])
 
+    def test_a_provider_that_raises_is_recorded_and_the_scan_goes_on(self) -> None:
+        class Raising:
+            name = "raising"
+
+            def scan(self, ctx):
+                raise RuntimeError("secret-looking message with /some/path")
+
+        class Fine:
+            name = "fine"
+
+            def scan(self, ctx):
+                return [
+                    Item(
+                        id="ok1",
+                        provider="fine",
+                        kind="other",
+                        path=str(self.home_path),
+                        size_bytes=1,
+                        age_days=1.0,
+                        owner=None,
+                        cls=Cls.REGENERABLE,
+                        verdict=Verdict.KEEP,
+                        reason="x",
+                        action=ActionSpec(ActionKind.REPORT),
+                        undo="",
+                    )
+                ]
+
+        fine = Fine()
+        fine.home_path = self.work_dir / "fine-item"
+        ctx = self._make_ctx(roots=(self.home,))
+        items = scan_all(ctx, providers=[Raising(), fine])
+        self.assertEqual([it.id for it in items], ["ok1"])
+        self.assertEqual(ctx.warnings, ["provider_error: raising: RuntimeError"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,6 +15,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 from typing import Any
 
 from sweepsmith.model import (
@@ -264,7 +265,9 @@ class ProcessesProvider:
             res = ctx.runner.run(["launchctl", "list"], timeout=QUERY_TIMEOUT_SECONDS)
             if res.ok:
                 launch = parse_launchctl_list(res.stdout)
-                programs = _launch_agent_programs(ctx.home / "Library" / "LaunchAgents")
+                programs = _launch_agent_programs(
+                    ctx.home / "Library" / "LaunchAgents", ctx.home, ctx.warnings
+                )
             else:
                 problems.append(f"launchctl list failed ({res.reason})")
         sessions = list(getattr(ctx.machine, "sessions", ()) or ())
@@ -505,8 +508,15 @@ def _unsure_item(reason: str) -> Item:
     )
 
 
-def _launch_agent_programs(folder: Path) -> list[tuple[str, str]]:
-    """(label, redacted program line) of every launch agent plist. Only two keys are read."""
+def _launch_agent_programs(
+    folder: Path,
+    home: Path | None = None,
+    warnings: list[str] | None = None,
+) -> list[tuple[str, str]]:
+    """(label, redacted program line) of every launch agent plist. Only two keys are read.
+
+    A plist that cannot be parsed is skipped; one warning names it relative to home (no content).
+    """
     out: list[tuple[str, str]] = []
     try:
         names = sorted(p for p in folder.iterdir() if p.suffix == ".plist")
@@ -516,7 +526,11 @@ def _launch_agent_programs(folder: Path) -> list[tuple[str, str]]:
         try:
             with path.open("rb") as handle:
                 data = plistlib.load(handle)
-        except (OSError, ValueError, plistlib.InvalidFileException):
+        except (OSError, ValueError, ExpatError, plistlib.InvalidFileException):
+            _warn_skipped_plist(path, home, warnings)
+            continue
+        if not isinstance(data, dict):
+            _warn_skipped_plist(path, home, warnings)
             continue
         label = data.get("Label")
         args = data.get("ProgramArguments")
@@ -525,6 +539,16 @@ def _launch_agent_programs(folder: Path) -> list[tuple[str, str]]:
             if program:
                 out.append((label, program))
     return out
+
+
+def _warn_skipped_plist(path: Path, home: Path | None, warnings: list[str] | None) -> None:
+    if warnings is None:
+        return
+    try:
+        shown = str(path.relative_to(home)) if home is not None else path.name
+    except ValueError:
+        shown = path.name
+    warnings.append(f"skipped unreadable plist: {shown}")
 
 
 def get_provider() -> ProcessesProvider:

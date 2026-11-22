@@ -736,7 +736,12 @@ def scan_all(
             continue
 
         started = _monotonic()
-        provider_items = list(provider.scan(ctx))  # type: ignore[attr-defined]
+        try:
+            provider_items = list(provider.scan(ctx))  # type: ignore[attr-defined]
+        except Exception as exc:  # noqa: BLE001 - one failing provider must not stop the scan
+            # Class name only: the message can hold paths.
+            ctx.warnings.append(f"provider_error: {prov_name}: {type(exc).__name__}")
+            provider_items = []
         elapsed = max(0.0, _monotonic() - started)
         if isinstance(timings, dict):
             timings[prov_name] = elapsed
