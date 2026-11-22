@@ -118,6 +118,12 @@ def _is_allowed_git(args: Sequence[str]) -> bool:
                 positional += 1
         return positional == 1
 
+    if sub == "check-ignore":
+        return len(tail) == 3 and tail[0] == "-q" and tail[1] == "--" and bool(tail[2])
+
+    if sub == "log":
+        return list(tail) == ["-1", "--format=%ct"]
+
     return False
 
 
