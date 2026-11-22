@@ -13,7 +13,7 @@ from sweepsmith.config import (
     load_repo_config,
     matches_repo_glob,
 )
-from sweepsmith.model import ActionKind, Cls
+from sweepsmith.model import ActionKind, ActionSpec, Cls, Item, Verdict
 from sweepsmith.rules import load_default_rules, load_rules_text
 
 
@@ -227,6 +227,8 @@ action = "delete"
             ("bad-cls", 'class = "bogus"\naction = "delete"'),
             ("bad-provider", 'provider = "cloud"\naction = "delete"'),
             ("bad-prove", 'prove = ["always_ok"]\naction = "delete"'),
+            ("bad-tier", 'tier = "fast"\naction = "delete"'),
+            ("bool-tier", 'tier = true\naction = "delete"'),
             ("bad-action", 'action = "destroy"'),
             ("empty-cmd", 'action = []'),
         ]
@@ -266,6 +268,106 @@ action = "delete"
         self.assertEqual(len(res.rules), 1)
         self.assertEqual(len(res.errors), 1)
         self.assertIn("dup", res.errors[0])
+
+    def test_rule_tier_and_git_ignored_proof_plus_item_fields(self) -> None:
+        toml_text = """
+[[rule]]
+id = "r-cache"
+provider = "fs"
+find = { name = ".cache-x" }
+class = "regenerable"
+tier = "cache"
+prove = ["not_open", "git_ignored"]
+action = "delete"
+
+[[rule]]
+id = "r-build"
+provider = "fs"
+find = { name = "out" }
+class = "regenerable"
+tier = "build-other-config"
+action = "delete"
+
+[[rule]]
+id = "r-deps"
+provider = "fs"
+find = { name = "vendor" }
+class = "regenerable"
+tier = "deps-build"
+action = "delete"
+
+[[rule]]
+id = "r-untiered"
+provider = "fs"
+find = { name = "logs" }
+class = "authored"
+action = "report"
+"""
+        res = load_rules_text(toml_text)
+        self.assertEqual(res.errors, ())
+        by_id = {r.id: r for r in res.rules}
+        self.assertEqual(by_id["r-cache"].tier, "cache")
+        self.assertEqual(by_id["r-cache"].prove, ("not_open", "git_ignored"))
+        self.assertEqual(by_id["r-build"].tier, "build-other-config")
+        self.assertEqual(by_id["r-deps"].tier, "deps-build")
+        self.assertIsNone(by_id["r-untiered"].tier)
+
+        untiered_item = Item(
+            id="id1",
+            provider="fs",
+            kind="caches",
+            path="/tmp/uv",
+            size_bytes=1024,
+            age_days=10.0,
+            owner=None,
+            cls=Cls.REGENERABLE,
+            verdict=Verdict.CANDIDATE,
+            reason="stale and unused",
+            action=ActionSpec(ActionKind.RMTREE),
+            undo="uv cache prune",
+        )
+        untiered_dict = untiered_item.to_dict()
+        self.assertIn("activity_days", untiered_dict)
+        self.assertIn("tier", untiered_dict)
+        self.assertIsNone(untiered_dict["activity_days"])
+        self.assertIsNone(untiered_dict["tier"])
+
+        tiered_item = Item(
+            id="id2",
+            provider="fs",
+            kind="caches",
+            path="/tmp/repo/.pytest_cache",
+            size_bytes=2048,
+            age_days=10.0,
+            owner=None,
+            cls=Cls.REGENERABLE,
+            verdict=Verdict.CANDIDATE,
+            reason="stale and unused",
+            action=ActionSpec(ActionKind.RMTREE),
+            undo="pytest",
+            tier="cache",
+            activity_days=1.23456,
+        )
+        tiered_dict = tiered_item.to_dict()
+        self.assertEqual(tiered_dict["tier"], "cache")
+        self.assertEqual(tiered_dict["activity_days"], 1.235)
+
+        with self.assertRaises(ValueError):
+            Item(
+                id="id3",
+                provider="fs",
+                kind="caches",
+                path="/tmp/bad",
+                size_bytes=0,
+                age_days=0.0,
+                owner=None,
+                cls=Cls.REGENERABLE,
+                verdict=Verdict.KEEP,
+                reason="bad",
+                action=ActionSpec(ActionKind.REPORT),
+                undo="",
+                activity_days=-0.5,
+            )
 
 
 class TestConfig(helpers.SandboxTestCase):
