@@ -14,6 +14,7 @@
 | `totals_by_category` | `object` | Map from category name to bucket totals. |
 | `totals_by_class` | `object` | Map from safety class name to bucket totals. |
 | `totals_by_owner` | `object` | Map from owner label (or `"unattributed"` when an item has no owner) to bucket totals, sorted by `candidate_bytes` descending then owner name (`{}` when there are no items). |
+| `report_only` | `object` | Count and byte total (`{"count": integer, "bytes": integer}`) across kept items whose `reason` marks them report-only (including machine `report_only` globs, which apply to `provider = "fs"` items; `docker`, `models`, and `git` providers ignore machine `report_only` globs). |
 | `items` | `array[object]` | Detailed per-item records sorted deterministically by provider, path, and id. |
 
 ## `summary` keys

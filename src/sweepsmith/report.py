@@ -58,6 +58,20 @@ class BucketTotals:
 
 
 @dataclass(frozen=True)
+class ReportOnlyTotals:
+    """Aggregated count and byte total for kept report-only items."""
+
+    count: int = 0
+    bytes: int = 0
+
+    def to_dict(self) -> dict[str, int]:
+        return {
+            "count": self.count,
+            "bytes": self.bytes,
+        }
+
+
+@dataclass(frozen=True)
 class ScanReport:
     """Structured report produced from a completed scan."""
 
@@ -70,6 +84,7 @@ class ScanReport:
     totals_by_class: dict[str, BucketTotals]
     summary: dict[str, int]
     totals_by_owner: dict[str, BucketTotals] = field(default_factory=dict)
+    report_only: ReportOnlyTotals = field(default_factory=ReportOnlyTotals)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -87,11 +102,20 @@ class ScanReport:
             "totals_by_owner": {
                 k: v.to_dict() for k, v in self.totals_by_owner.items()
             },
+            "report_only": self.report_only.to_dict(),
             "items": [
                 item.to_dict(category=item.category or category_for_kind(item.kind))
                 for item in self.items
             ],
         }
+
+
+def _is_report_only_keep(item: Item) -> bool:
+    return (
+        item.verdict == Verdict.KEEP
+        and not item.reason.startswith("unsure:")
+        and "report only" in item.reason.lower()
+    )
 
 
 def _owner_key(owner: str | None) -> str:
@@ -135,6 +159,8 @@ def build_report(
     keep_items = 0
     keep_bytes = 0
     unsure_items = 0
+    report_only_count = 0
+    report_only_bytes = 0
 
     for item in item_tuple:
         cat = item.category or category_for_kind(item.kind)
@@ -153,6 +179,9 @@ def build_report(
             keep_bytes += item.size_bytes
             if item.reason.startswith("unsure:"):
                 unsure_items += 1
+            elif _is_report_only_keep(item):
+                report_only_count += 1
+                report_only_bytes += item.size_bytes
 
     totals_by_category = {
         k: BucketTotals(*v) for k, v in cat_acc.items()
@@ -189,6 +218,7 @@ def build_report(
         totals_by_class=totals_by_class,
         summary=summary,
         totals_by_owner=totals_by_owner,
+        report_only=ReportOnlyTotals(count=report_only_count, bytes=report_only_bytes),
     )
 
 
@@ -230,6 +260,9 @@ def format_text(report: ScanReport) -> str:
         f"{s['candidate_items']} candidate ({format_bytes(s['candidate_bytes'])}), "
         f"{s['keep_items']} keep ({format_bytes(s['keep_bytes'])}), "
         f"{s['unsure_items']} unsure"
+    )
+    lines.append(
+        f"Report only: {report.report_only.count} items ({format_bytes(report.report_only.bytes)})"
     )
 
     lines.append("")
@@ -285,6 +318,7 @@ __all__ = [
     "SCHEMA_VERSION",
     "UNATTRIBUTED_OWNER",
     "BucketTotals",
+    "ReportOnlyTotals",
     "ScanReport",
     "build_report",
     "format_bytes",
