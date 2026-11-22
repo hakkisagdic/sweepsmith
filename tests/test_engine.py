@@ -1,7 +1,5 @@
 """Tests for allowlisted command runner, lsof in-use cache, and safety engine."""
 
-import os
-from pathlib import Path
 import unittest
 
 try:
@@ -9,7 +7,7 @@ try:
 except ImportError:  # pragma: no cover
     from tests import helpers
 
-from sweepsmith.config import MachineConfig, RepoConfig
+from sweepsmith.config import MachineConfig
 from sweepsmith.engine import (
     can_descend,
     evaluate_fs_candidate,
@@ -282,6 +280,191 @@ class TestEngine(helpers.SandboxTestCase):
                 self.home / ".ssh",
                 home=self.home,
                 state_dir=self.state_dir,
+            )
+        )
+
+    def test_explicit_dot_folder_root_scannable_while_sensitive_and_non_root_protected(
+        self,
+    ) -> None:
+        dot_root = self.home / ".lane-store" / "wt"
+        custom_vault = dot_root / "vault"
+        roots = (dot_root,)
+
+        # Inside explicit dot-folder root -> scannable
+        self.assertFalse(
+            is_protected(
+                dot_root / "w1" / "node_modules",
+                home=self.home,
+                state_dir=self.state_dir,
+                extra_protected=(custom_vault,),
+                roots=roots,
+            )
+        )
+        self.assertTrue(
+            can_descend(
+                dot_root / "w1",
+                home=self.home,
+                state_dir=self.state_dir,
+                extra_protected=(custom_vault,),
+                roots=roots,
+            )
+        )
+
+        # Ancestor container of explicit dot-folder root stays protected for items,
+        # but allows descending when walking from home toward the explicit root.
+        self.assertTrue(
+            is_protected(
+                self.home / ".lane-store",
+                home=self.home,
+                state_dir=self.state_dir,
+                roots=roots,
+            )
+        )
+        self.assertTrue(
+            can_descend(
+                self.home / ".lane-store",
+                home=self.home,
+                state_dir=self.state_dir,
+                roots=roots,
+            )
+        )
+
+        # Sibling dot-folder not under explicit roots remains protected & non-descendable
+        self.assertTrue(
+            is_protected(
+                self.home / ".other-dot" / "node_modules",
+                home=self.home,
+                state_dir=self.state_dir,
+                roots=roots,
+            )
+        )
+        self.assertFalse(
+            can_descend(
+                self.home / ".other-dot",
+                home=self.home,
+                state_dir=self.state_dir,
+                roots=roots,
+            )
+        )
+
+        # Passing home itself as root does NOT lift the dot-folder / Library blanket
+        for p in (
+            dot_root / "w1" / "node_modules",
+            self.home / ".zshrc",
+            self.home / "Library" / "Application Support" / "App",
+        ):
+            self.assertTrue(
+                is_protected(
+                    p,
+                    home=self.home,
+                    state_dir=self.state_dir,
+                    roots=(self.home,),
+                ),
+                f"expected protected under home root: {p}",
+            )
+
+        # Sensitive segments stay protected even when passed directly as or inside roots
+        sensitive_cases = [
+            (self.home / ".ssh" / "id", (self.home / ".ssh",), self.home / ".ssh"),
+            (self.home / ".gnupg" / "secring.gpg", (self.home / ".gnupg",), self.home / ".gnupg"),
+            (self.home / ".aws" / "credentials", (self.home / ".aws",), self.home / ".aws"),
+            (
+                self.home / ".lane-store" / ".env",
+                (self.home / ".lane-store",),
+                self.home / ".lane-store" / ".env",
+            ),
+            (
+                self.home / ".lane-store" / ".env.local",
+                (self.home / ".lane-store",),
+                self.home / ".lane-store" / ".env.local",
+            ),
+            (dot_root / "w1" / ".git", (dot_root,), dot_root / "w1" / ".git"),
+            (
+                self.home / "Library" / "Keychains" / "login.keychain-db",
+                (self.home / "Library" / "Keychains",),
+                self.home / "Library" / "Keychains",
+            ),
+            (
+                self.home / ".config" / "sweepsmith" / "machine.toml",
+                (self.home / ".config" / "sweepsmith",),
+                self.home / ".config" / "sweepsmith",
+            ),
+            (
+                self.home / ".config" / "sweepsmith" / "machine.toml",
+                (self.home / ".config",),
+                self.home / ".config" / "sweepsmith",
+            ),
+            (
+                self.home / ".config" / "app" / "credentials.json",
+                (self.home / ".config",),
+                self.home / ".config" / "app" / "credentials.json",
+            ),
+        ]
+        for target, case_roots, descend_target in sensitive_cases:
+            self.assertTrue(
+                is_protected(
+                    target,
+                    home=self.home,
+                    state_dir=self.state_dir,
+                    roots=case_roots,
+                ),
+                f"expected sensitive path protected: {target}",
+            )
+            self.assertFalse(
+                can_descend(
+                    descend_target,
+                    home=self.home,
+                    state_dir=self.state_dir,
+                    roots=case_roots,
+                ),
+                f"expected non-descendable sensitive target: {descend_target}",
+            )
+
+        # Direct evaluation of sensitive paths returns keep ("protected path")
+        for target, case_roots in (
+            (self.home / ".ssh" / "id", (self.home / ".ssh",)),
+            (self.home / ".lane-store" / ".env", (self.home / ".lane-store",)),
+        ):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("placeholder", encoding="utf-8")
+            ctx = self._make_ctx(roots=case_roots)
+            evaluated = evaluate_fs_candidate(
+                path=target,
+                kind="other",
+                rule_id=None,
+                cls=Cls.REGENERABLE,
+                action=ActionSpec(ActionKind.RMTREE),
+                undo="",
+                prove=("not_open", "not_symlink", "inside_root"),
+                min_age_days=0.0,
+                min_size_mb=0.0,
+                size_bytes=1024,
+                size_unsure_reason=None,
+                item_mtime=self.now - 30 * 86400,
+                marker_mtimes=(),
+                owner=None,
+                ctx=ctx,
+            )
+            self.assertEqual(evaluated.verdict, Verdict.KEEP)
+            self.assertEqual(evaluated.reason, "protected path")
+
+        # Machine extra_protected overrides explicit dot-folder root
+        self.assertTrue(
+            is_protected(
+                custom_vault / "notes.md",
+                home=self.home,
+                state_dir=self.state_dir,
+                extra_protected=(custom_vault,),
+                roots=roots,
+            )
+        )
+        self.assertFalse(
+            can_descend(
+                custom_vault,
+                home=self.home,
+                state_dir=self.state_dir,
+                extra_protected=(custom_vault,),
+                roots=roots,
             )
         )
 
