@@ -7,7 +7,7 @@ It never deletes what you or your agents wrote. It identifies what a tool can re
 ## Design principles
 
 - **Zero external dependencies**: built purely on the Python 3.11+ standard library.
-- **Read-only by default**: `sweepsmith scan` inspects roots without modifying files, timestamps, or repositories.
+- **Read-only by default**: `sweepsmith scan`, `plan`, `review`, and `apply` (without `--yes`) inspect roots without modifying files, timestamps, or repositories.
 - **Safety classes**:
   - `regenerable`: dependency folders, build outputs, and caches that tools can rebuild.
   - `authored`: logs, scratch folders, or user artifacts that are never deleted automatically.
@@ -49,6 +49,22 @@ PYTHONPATH=src python3 -m sweepsmith plan --root /path/to/workspace --json
 # Read-only review of untracked, non-ignored files in git repos (output stays local; filenames may be sensitive)
 PYTHONPATH=src python3 -m sweepsmith review --root /path/to/workspace
 PYTHONPATH=src python3 -m sweepsmith review --root /path/to/workspace --json
+
+# Re-verify a JSON plan (dry-run by default; --yes quarantines on the same volume)
+PYTHONPATH=src python3 -m sweepsmith apply --plan plan.json --root /path/to/workspace
+PYTHONPATH=src python3 -m sweepsmith apply --plan plan.json --root /path/to/workspace --yes --max-gb 60
+
+# Restore a quarantined entry by manifest id (<YYYYmmdd-HHMMSS>/<n>) or original path
+PYTHONPATH=src python3 -m sweepsmith restore 20261122-050000/1
+
+# Permanently purge expired entries inside quarantine (disabled by default; requires purge_enabled = true or --i-know-purge-deletes)
+PYTHONPATH=src python3 -m sweepsmith purge --older-than-hours 48 --i-know-purge-deletes
 ```
 
-See [docs/REPORT.md](docs/REPORT.md) for the full JSON report schema.
+## Reversible Quarantine (`apply`, `restore`, `purge`)
+
+- **`sweepsmith apply --plan <file|->`**: dry-run by default. Re-scans and re-verifies every planned entry right before moving (still exists, still a `regenerable` candidate with `rmtree`/`quarantine` action, not open in `lsof`, not a symlink, same volume). Atomically renames items into `<state-dir>/quarantine/<YYYYmmdd-HHMMSS>/<n>` without copying across volumes, appends `<state-dir>/quarantine/manifest.jsonl` and `<state-dir>/ledger.jsonl`, caps bytes moved per run with `--max-gb` (default `60`), and uses `<state-dir>/quarantine.lock` to prevent concurrent runs. Exit codes: `0` ok, `1` lock refused, `2` bad args/plan, `4` partial (one or more items skipped).
+- **`sweepsmith restore <manifest-id|path>`**: renames a quarantined entry back to its original path when the target does not already exist and its parent directory is present (`0` ok, `1` refused, `2` bad args).
+- **`sweepsmith purge --older-than-hours 48`**: permanently removes entries strictly inside `<state-dir>/quarantine` older than the threshold (`48` h default) and records purge entries in `manifest.jsonl` and `ledger.jsonl`. Disabled by default (exits `2` unless `purge_enabled = true` in `~/.config/sweepsmith/machine.toml` or `--i-know-purge-deletes` is passed).
+
+See [docs/REPORT.md](docs/REPORT.md) for the full JSON report, plan, manifest, and ledger schemas.

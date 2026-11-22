@@ -187,15 +187,18 @@ class TestReadOnlyAndCli(helpers.SandboxTestCase):
             ("os", "rename"),
             ("os", "replace"),
         }
-        forbidden_text_tokens = (
+        always_forbidden_tokens = (
             "os.remove",
+            "shutil.move",
+            "os.replace",
+        )
+        quarantine_only_tokens = (
             "os.unlink",
             "os.rmdir",
             "shutil.rmtree",
-            "shutil.move",
             "os.rename",
-            "os.replace",
         )
+        quarantine_rel = "sweepsmith/quarantine.py"
 
         src_files = sorted(SRC_ROOT.rglob("*"))
         self.assertTrue(src_files)
@@ -231,45 +234,166 @@ class TestReadOnlyAndCli(helpers.SandboxTestCase):
                 text.lower(),
                 f"forbidden mover script found in {path}",
             )
-            for token in forbidden_text_tokens:
+            for token in always_forbidden_tokens:
                 self.assertNotIn(token, text, f"forbidden token {token} in {path}")
+            if rel_posix != quarantine_rel:
+                for token in quarantine_only_tokens:
+                    self.assertNotIn(token, text, f"forbidden token {token} in {path}")
 
             if path.suffix != ".py":
                 continue
 
             tree = ast.parse(text, filename=str(path))
+            self._check_ast_node(
+                tree,
+                path=path,
+                rel_posix=rel_posix,
+                quarantine_rel=quarantine_rel,
+                forbidden_calls=forbidden_calls,
+            )
+
+    def _check_ast_node(
+        self,
+        node: ast.AST,
+        *,
+        path: Path,
+        rel_posix: str,
+        quarantine_rel: str,
+        forbidden_calls: set[tuple[str, str]],
+        func_name: str | None = None,
+    ) -> None:
+        current_func = (
+            node.name
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            else func_name
+        )
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "subprocess":
+                    self.assertEqual(
+                        path.name,
+                        "run.py",
+                        f"only run.py may import subprocess, found in {path}",
+                    )
+        elif isinstance(node, ast.ImportFrom):
+            if node.module == "subprocess":
+                self.assertEqual(
+                    path.name,
+                    "run.py",
+                    f"only run.py may import from subprocess, found in {path}",
+                )
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            pair = (node.value.id, node.attr)
+            if pair in forbidden_calls:
+                if rel_posix == quarantine_rel:
+                    if pair == ("os", "rename"):
+                        pass
+                    elif pair in {
+                        ("shutil", "rmtree"),
+                        ("os", "unlink"),
+                        ("os", "rmdir"),
+                    }:
+                        if current_func is None or not current_func.startswith(
+                            ("_purge_", "purge")
+                        ):
+                            self.fail(
+                                f"mutating call {pair} outside purge function in {path}: {current_func}"
+                            )
+                    else:
+                        self.fail(f"forbidden attribute {pair} in {path}")
+                else:
+                    self.fail(f"forbidden attribute {pair} in {path}")
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            is_os_mod = (
+                isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "os"
+            )
+            if not is_os_mod and node.func.attr in {"unlink", "rmdir", "rename"}:
+                self.fail(f"forbidden Path method .{node.func.attr}() in {path}")
+            if (
+                not is_os_mod
+                and node.func.attr == "replace"
+                and len(node.args) == 1
+                and not node.keywords
+            ):
+                self.fail(f"forbidden Path.replace() in {path}")
+
+        for child in ast.iter_child_nodes(node):
+            self._check_ast_node(
+                child,
+                path=path,
+                rel_posix=rel_posix,
+                quarantine_rel=quarantine_rel,
+                forbidden_calls=forbidden_calls,
+                func_name=current_func,
+            )
+
+    def test_k3_scan_plan_and_dryrun_apply_remain_readonly(self) -> None:
+        for cmd_name in ("scan.py", "plan.py"):
+            cmd_path = SRC_ROOT / "sweepsmith" / "commands" / cmd_name
+            tree = ast.parse(cmd_path.read_text(encoding="utf-8"), filename=str(cmd_path))
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
-                        if alias.name == "subprocess":
-                            self.assertEqual(
-                                path.name,
-                                "run.py",
-                                f"only run.py may import subprocess, found in {path}",
-                            )
-                elif isinstance(node, ast.ImportFrom):
-                    if node.module == "subprocess":
-                        self.assertEqual(
-                            path.name,
-                            "run.py",
-                            f"only run.py may import from subprocess, found in {path}",
-                        )
-                elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-                    pair = (node.value.id, node.attr)
-                    self.assertNotIn(
-                        pair,
-                        forbidden_calls,
-                        f"forbidden attribute {pair} in {path}",
-                    )
-                elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                    if node.func.attr in {"unlink", "rmdir", "rename"}:
-                        self.fail(f"forbidden Path method .{node.func.attr}() in {path}")
-                    if (
-                        node.func.attr == "replace"
-                        and len(node.args) == 1
-                        and not node.keywords
-                    ):
-                        self.fail(f"forbidden Path.replace() in {path}")
+                        self.assertNotIn("quarantine", alias.name)
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    self.assertNotIn("quarantine", node.module)
+
+        scan_root = self.work_dir / "ro-apply-root"
+        proj = scan_root / "rust-sample"
+        self.write_sized_file(proj / "Cargo.toml", 32, age_days=10)
+        self.write_sized_file(proj / "target" / "debug" / "lib.rlib", 4096, age_days=10)
+        self.set_tree_age(proj, 10)
+
+        before = helpers.snapshot_tree(scan_root)
+        env = dict(self.env, PYTHONPATH=str(SRC_ROOT))
+
+        scan_proc = subprocess.run(
+            [sys.executable, "-m", "sweepsmith", "scan", "--root", str(scan_root), "--json"],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=str(REPO_ROOT),
+            check=False,
+        )
+        self.assertEqual(scan_proc.returncode, 0, scan_proc.stderr)
+
+        plan_proc = subprocess.run(
+            [sys.executable, "-m", "sweepsmith", "plan", "--root", str(scan_root), "--json"],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=str(REPO_ROOT),
+            check=False,
+        )
+        self.assertEqual(plan_proc.returncode, 0, plan_proc.stderr)
+        plan_file = self.tmpdir / "readonly-plan.json"
+        plan_file.write_text(plan_proc.stdout, encoding="utf-8")
+
+        apply_proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "sweepsmith",
+                "apply",
+                "--plan",
+                str(plan_file),
+                "--root",
+                str(scan_root),
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=str(REPO_ROOT),
+            check=False,
+        )
+        self.assertEqual(apply_proc.returncode, 0, apply_proc.stderr)
+        self.assertIn(str(proj / "target"), apply_proc.stdout)
+        self.assertIn("dry-run", apply_proc.stdout.lower())
+
+        after = helpers.snapshot_tree(scan_root)
+        self.assertEqual(before, after)
+        self.assertEqual(list(self.state_dir.rglob("*")), [])
 
 
 if __name__ == "__main__":
