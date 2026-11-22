@@ -16,6 +16,23 @@ It never deletes what you or your agents wrote. It identifies what a tool can re
 - **Unsure means keep**: if `lsof` or `du` fails or times out, affected paths become `keep (unsure: <reason>)`.
 - **Protected paths**: dotfiles, credentials, `.git`, `.env*`, and system keychains are never candidates.
 
+## Rules & Activity Tiers
+
+Repo-bound filesystem rules in `src/sweepsmith/rules/default.toml` use `tier` and the `git_ignored` proof so recently active repositories keep their build outputs and dependencies while inactive repositories lose regenerable artifacts:
+
+- **Tiers**:
+  - `cache`: `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.turbo`, `.gradle`
+  - `build-other-config`: `build`/`dist`, `target`, `.next`, `bin`/`obj` (`.NET`)
+  - `deps-build`: `node_modules`, `.venv`/`venv`, `.terraform`
+- **`git_ignored` proof**: inside a git repository, artifacts must pass read-only `git check-ignore -q` (tracked or unignored folders are kept with `not git-ignored`). Outside a git repository, the proof is vacuous and activity uses the directory's non-artifact file mtimes.
+- **Activity bands** (flat keys in `~/.config/sweepsmith/machine.toml`, defaults `hot_hours = 3.0`, `warm_days = 3`, `idle_days = 14`):
+  - **Hot** (`<= hot_hours`): keep all tiered items.
+  - **Warm** (`< warm_days`): only `cache` is eligible; `build-other-config` and `deps-build` are kept (`active (...)`).
+  - **Cool** (`warm_days` .. `< idle_days`): `cache` and `build-other-config` are eligible; `deps-build` is kept (`active (...)`).
+  - **Cold** (`>= idle_days`): all tiers are eligible. Rule `min_age_days` and `min_size_mb` thresholds still apply afterwards.
+- **Fail-closed safety**: if git metadata cannot be read, the scan budget expires, or the non-artifact walk exceeds 20,000 entries, the item is kept as `unsure: activity unknown`.
+- **Untiered rules** (home-level caches, scratch, logs, worktrees) are unchanged and emit `tier = null` and `activity_days = null`.
+
 ## Usage
 
 ```bash
