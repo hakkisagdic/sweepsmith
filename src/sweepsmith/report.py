@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -85,6 +85,7 @@ class ScanReport:
     summary: dict[str, int]
     totals_by_owner: dict[str, BucketTotals] = field(default_factory=dict)
     report_only: ReportOnlyTotals = field(default_factory=ReportOnlyTotals)
+    timings_seconds: dict[str, float] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -103,6 +104,7 @@ class ScanReport:
                 k: v.to_dict() for k, v in self.totals_by_owner.items()
             },
             "report_only": self.report_only.to_dict(),
+            "timings_seconds": dict(self.timings_seconds),
             "items": [
                 item.to_dict(category=item.category or category_for_kind(item.kind))
                 for item in self.items
@@ -144,6 +146,8 @@ def build_report(
     roots: Iterable[Path | str],
     warnings: Iterable[str] = (),
     generated_at: str | None = None,
+    timings: Mapping[str, float] | None = None,
+    not_scanned: int = 0,
 ) -> ScanReport:
     """Build an immutable ScanReport with category, class, and owner totals."""
     item_tuple = tuple(items)
@@ -206,7 +210,13 @@ def build_report(
         "keep_items": keep_items,
         "keep_bytes": keep_bytes,
         "unsure_items": unsure_items,
+        "not_scanned": max(0, int(not_scanned)),
     }
+    timings_seconds = (
+        {str(k): round(max(0.0, float(v)), 3) for k, v in sorted(timings.items())}
+        if timings
+        else {}
+    )
 
     return ScanReport(
         schema_version=SCHEMA_VERSION,
@@ -219,6 +229,7 @@ def build_report(
         summary=summary,
         totals_by_owner=totals_by_owner,
         report_only=ReportOnlyTotals(count=report_only_count, bytes=report_only_bytes),
+        timings_seconds=timings_seconds,
     )
 
 
@@ -264,6 +275,10 @@ def format_text(report: ScanReport) -> str:
     lines.append(
         f"Report only: {report.report_only.count} items ({format_bytes(report.report_only.bytes)})"
     )
+    if s.get("not_scanned", 0) > 0:
+        lines.append(
+            f"Not scanned: {s['not_scanned']} path(s) (budget exceeded)"
+        )
 
     lines.append("")
     lines.append("Totals by category:")
@@ -308,6 +323,12 @@ def format_text(report: ScanReport) -> str:
                 f"{format_bytes(item.size_bytes)} {item.age_days:.1f}d{owner_part} "
                 f"{item.path}{undo_part}"
             )
+
+    if report.timings_seconds:
+        lines.append("")
+        lines.append("Provider timings:")
+        for prov_name, seconds in report.timings_seconds.items():
+            lines.append(f"  {prov_name:<12} {seconds:.3f}s")
 
     return "\n".join(lines) + "\n"
 
