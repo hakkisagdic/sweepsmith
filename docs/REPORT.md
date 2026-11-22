@@ -15,6 +15,7 @@
 | `totals_by_class` | `object` | Map from safety class name to bucket totals. |
 | `totals_by_owner` | `object` | Map from owner label (or `"unattributed"` when an item has no owner) to bucket totals, sorted by `candidate_bytes` descending then owner name (`{}` when there are no items). |
 | `report_only` | `object` | Count and byte total (`{"count": integer, "bytes": integer}`) across kept items whose `reason` marks them report-only (including machine `report_only` globs, which apply to `provider = "fs"` items; `docker`, `models`, and `git` providers ignore machine `report_only` globs). |
+| `timings_seconds` | `object` | Map from provider name (for example `"docker"`, `"fs"`, `"git"`, `"models"`, `"processes"`) to elapsed scan duration in seconds (rounded to 3 decimal places). |
 | `items` | `array[object]` | Detailed per-item records sorted deterministically by provider, path, and id. |
 
 ## `summary` keys
@@ -28,6 +29,7 @@
 | `keep_items` | `integer` | Number of items with `verdict = "keep"`. |
 | `keep_bytes` | `integer` | Sum of `size_bytes` for kept items. |
 | `unsure_items` | `integer` | Count of kept items whose `reason` begins with `"unsure:"`. |
+| `not_scanned` | `integer` | Count of unvisited top-level scan paths skipped when `--budget-seconds` expires (`0` when complete or unset). |
 
 ## Bucket objects (`totals_by_category`, `totals_by_class`, and `totals_by_owner`)
 
@@ -92,9 +94,10 @@ Items emitted by `provider = "processes"` use `cls = "unknown"`, `category = "ot
 
 | Code | Meaning |
 |---|---|
-| `0` | Scan completed (and `summary.candidate_bytes` is within `--fail-over-gb`, if set). |
-| `2` | Invalid CLI arguments (for example `--fail-over-gb` `<= 0`, non-numeric, `NaN`, or `inf`). |
+| `0` | Scan completed (or partial scan under `--budget-seconds` without `--fail-on-partial`, and `summary.candidate_bytes` is within `--fail-over-gb`, if set). |
+| `2` | Invalid CLI arguments (for example `--jobs` `< 1` or non-integer, or `--budget-seconds` / `--fail-over-gb` `<= 0`, non-numeric, `NaN`, or `inf`). |
 | `3` | `summary.candidate_bytes` is strictly greater than `N * 1024**3` when `--fail-over-gb N` is set (report is still written to stdout and `--save`, with one summary line on stderr). |
+| `5` | Scan exceeded `--budget-seconds` leaving `summary.not_scanned > 0` and `--fail-on-partial` is set (partial report is still written to stdout and `--save`, with one summary line on stderr). |
 
 ## Plan schema
 

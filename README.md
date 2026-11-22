@@ -21,6 +21,7 @@ It never deletes what you or your agents wrote. It identifies what a tool can re
 ```bash
 PYTHONPATH=src python3 -m sweepsmith scan --root /path/to/workspace
 PYTHONPATH=src python3 -m sweepsmith scan --root /path/to/workspace --json
+PYTHONPATH=src python3 -m sweepsmith scan --root /path/to/workspace --jobs 3 --budget-seconds 900 --fail-on-partial
 PYTHONPATH=src python3 -m sweepsmith scan --root /path/to/workspace --fail-over-gb 10
 
 # Read-only dry-run plan of actionable candidates (no changes are made)

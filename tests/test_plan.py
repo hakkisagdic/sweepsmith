@@ -284,18 +284,6 @@ class TestPlanCommand(helpers.SandboxTestCase):
             scan_root, "fresh-app", size_bytes=55 * MiB, age_days=1
         )
 
-        rc_scan_json, out_scan_json, err_scan_json = self.invoke_cli(
-            ["scan", "--root", str(scan_root), "--json"]
-        )
-        self.assertEqual(rc_scan_json, 0, err_scan_json)
-        parsed_scan = json.loads(out_scan_json)
-
-        rc_scan_text, out_scan_text, err_scan_text = self.invoke_cli(
-            ["scan", "--root", str(scan_root)]
-        )
-        self.assertEqual(rc_scan_text, 0, err_scan_text)
-
-        # Compare against direct report builder using identical items and generated_at
         from sweepsmith.config import load_machine_config
         from sweepsmith.engine import scan_all
         from sweepsmith.inuse import InUseChecker
@@ -303,25 +291,40 @@ class TestPlanCommand(helpers.SandboxTestCase):
         from sweepsmith.rules import load_default_rules
         from sweepsmith.run import Runner
 
-        runner = Runner(env=self.env)
-        roots = (scan_root,)
-        ctx = ScanContext(
-            roots=roots,
-            rules=load_default_rules().rules,
-            machine=load_machine_config(None, home=self.home),
-            runner=runner,
-            inuse=InUseChecker(runner, home=self.home, roots=roots),
-            now=self.now,
-            home=self.home,
-            state_dir=self.state_dir,
-            env=self.env,
-        )
-        expected_report = build_report(
-            scan_all(ctx),
-            roots=roots,
-            warnings=ctx.warnings,
-            generated_at=parsed_scan["generated_at"],
-        )
+        with mock.patch("sweepsmith.engine._monotonic", return_value=100.0):
+            rc_scan_json, out_scan_json, err_scan_json = self.invoke_cli(
+                ["scan", "--root", str(scan_root), "--json"]
+            )
+            self.assertEqual(rc_scan_json, 0, err_scan_json)
+            parsed_scan = json.loads(out_scan_json)
+
+            rc_scan_text, out_scan_text, err_scan_text = self.invoke_cli(
+                ["scan", "--root", str(scan_root)]
+            )
+            self.assertEqual(rc_scan_text, 0, err_scan_text)
+
+            # Compare against direct report builder using identical items and generated_at
+            runner = Runner(env=self.env)
+            roots = (scan_root,)
+            ctx = ScanContext(
+                roots=roots,
+                rules=load_default_rules().rules,
+                machine=load_machine_config(None, home=self.home),
+                runner=runner,
+                inuse=InUseChecker(runner, home=self.home, roots=roots),
+                now=self.now,
+                home=self.home,
+                state_dir=self.state_dir,
+                env=self.env,
+            )
+            expected_report = build_report(
+                scan_all(ctx),
+                roots=roots,
+                warnings=ctx.warnings,
+                generated_at=parsed_scan["generated_at"],
+                timings=ctx.timings,
+                not_scanned=len(ctx.not_scanned),
+            )
         self.assertEqual(out_scan_json, format_json(expected_report))
         expected_lines = format_text(expected_report).splitlines()
         actual_lines = out_scan_text.splitlines()

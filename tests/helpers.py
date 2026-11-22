@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import shutil
 import stat
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 
+from sweepsmith.run import Runner, RunResult
 
 _FAKE_LSOF_SCRIPT = """#!{python}
 import os
@@ -54,6 +57,25 @@ import stat
 import sys
 import time
 
+targets = []
+after_dd = False
+for arg in sys.argv[1:]:
+    if not after_dd and arg == "--":
+        after_dd = True
+        continue
+    if after_dd or not arg.startswith("-"):
+        targets.append(arg)
+if not targets:
+    targets = ["."]
+
+count_file = os.environ.get("FAKE_DU_COUNT_FILE", "").strip()
+if count_file:
+    fd = os.open(count_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try:
+        os.write(fd, f"{{len(targets)}}\\n".encode("utf-8"))
+    finally:
+        os.close(fd)
+
 sleep_raw = os.environ.get("FAKE_DU_SLEEP", "").strip()
 if sleep_raw:
     time.sleep(float(sleep_raw))
@@ -64,12 +86,11 @@ if stderr_msg:
 
 exit_raw = os.environ.get("FAKE_DU_EXIT", "0").strip()
 exit_code = int(exit_raw) if exit_raw else 0
-if exit_code != 0:
-    sys.exit(exit_code)
+fail_raw = os.environ.get("FAKE_DU_FAIL_PATHS", "")
+fail_paths = {{line.strip() for line in fail_raw.splitlines() if line.strip()}}
 
-targets = [arg for arg in sys.argv[1:] if not arg.startswith("-")]
-if not targets:
-    targets = ["."]
+if exit_code != 0 and not fail_paths:
+    sys.exit(exit_code)
 
 
 def tree_size(path: str) -> int:
@@ -99,13 +120,27 @@ def tree_size(path: str) -> int:
     return total
 
 
+had_error = False
 for target in targets:
+    if target in fail_paths:
+        sys.stderr.write(f"du: {{target}}: simulated failure\\n")
+        had_error = True
+        continue
+    try:
+        os.lstat(target)
+    except OSError as exc:
+        sys.stderr.write(f"du: {{target}}: {{exc.strerror or exc}}\\n")
+        had_error = True
+        continue
     total = tree_size(target)
     if total == 0:
         kb = 0
     else:
         kb = (total + 1023) // 1024
     sys.stdout.write(f"{{kb}}\\t{{target}}\\n")
+
+if had_error:
+    sys.exit(exit_code if exit_code != 0 else 1)
 sys.exit(0)
 """
 
@@ -273,3 +308,36 @@ class SandboxTestCase(unittest.TestCase):
                     remaining -= to_write
         self.set_mtime_age(path, age_days, now=now)
         return path
+
+
+class CountingRunner(Runner):
+    """Thread-safe Runner subclass recording every executed argv."""
+
+    def __init__(
+        self,
+        *,
+        timeout: float = 10.0,
+        env: Mapping[str, str] | None = None,
+    ) -> None:
+        super().__init__(timeout=timeout, env=env)
+        self._lock = threading.Lock()
+        self.calls: list[tuple[str, ...]] = []
+
+    def run(
+        self,
+        argv: Sequence[str],
+        *,
+        timeout: float | None = None,
+        cwd: Path | str | None = None,
+    ) -> RunResult:
+        with self._lock:
+            self.calls.append(tuple(argv))
+        return super().run(argv, timeout=timeout, cwd=cwd)
+
+    def count_command(self, name: str) -> int:
+        with self._lock:
+            return sum(1 for argv in self.calls if argv and Path(argv[0]).name == name)
+
+    @property
+    def du_calls(self) -> int:
+        return self.count_command("du")

@@ -102,11 +102,16 @@ class TestReportTotalsByOwner(helpers.SandboxTestCase):
                 "totals_by_class",
                 "totals_by_owner",
                 "report_only",
+                "timings_seconds",
                 "items",
             ],
         )
         self.assertEqual(
-            [k for k in payload if k not in ("totals_by_owner", "report_only")],
+            [
+                k
+                for k in payload
+                if k not in ("totals_by_owner", "report_only", "timings_seconds")
+            ],
             [
                 "schema_version",
                 "generated_at",
@@ -142,6 +147,7 @@ class TestReportTotalsByOwner(helpers.SandboxTestCase):
                 "keep_items",
                 "keep_bytes",
                 "unsure_items",
+                "not_scanned",
             ],
         )
 

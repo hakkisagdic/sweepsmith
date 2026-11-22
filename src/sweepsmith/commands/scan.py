@@ -13,7 +13,7 @@ from pathlib import Path
 from sweepsmith.config import load_machine_config
 from sweepsmith.engine import resolve_scan_roots, scan_all
 from sweepsmith.inuse import InUseChecker
-from sweepsmith.model import ScanContext
+from sweepsmith.model import DEFAULT_SCAN_JOBS, ScanContext
 from sweepsmith.report import build_report, format_bytes, format_json, format_text
 from sweepsmith.rules import load_default_rules, load_rules_file
 from sweepsmith.run import Runner
@@ -31,6 +31,18 @@ def _positive_float(raw: str) -> float:
     if not math.isfinite(value) or value <= 0:
         raise argparse.ArgumentTypeError(
             f"must be a finite number > 0, got {raw!r}"
+        )
+    return value
+
+
+def _positive_int(raw: str) -> int:
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid integer: {raw!r}") from exc
+    if value < 1:
+        raise argparse.ArgumentTypeError(
+            f"must be an integer >= 1, got {raw!r}"
         )
     return value
 
@@ -78,6 +90,11 @@ def run_scan(args: argparse.Namespace) -> int:
     runner = Runner()
     inuse = InUseChecker(runner, home=home, roots=roots)
     now = time.time()
+    jobs = getattr(args, "jobs", DEFAULT_SCAN_JOBS)
+    budget_seconds = getattr(args, "budget_seconds", None)
+    deadline = (
+        time.monotonic() + budget_seconds if budget_seconds is not None else None
+    )
     ctx = ScanContext(
         roots=roots,
         rules=loaded_rules.rules,
@@ -90,10 +107,18 @@ def run_scan(args: argparse.Namespace) -> int:
         env=dict(os.environ),
         warnings=warnings,
         machine_config_path=machine_path,
+        deadline=deadline,
+        jobs=jobs,
     )
 
     items = scan_all(ctx)
-    report = build_report(items, roots=ctx.roots, warnings=ctx.warnings)
+    report = build_report(
+        items,
+        roots=ctx.roots,
+        warnings=ctx.warnings,
+        timings=ctx.timings,
+        not_scanned=len(ctx.not_scanned),
+    )
     json_output = format_json(report)
 
     if args.save:
@@ -105,6 +130,13 @@ def run_scan(args: argparse.Namespace) -> int:
 
     output = json_output if args.json else format_text(report)
     sys.stdout.write(output)
+
+    fail_on_partial = bool(getattr(args, "fail_on_partial", False))
+    if fail_on_partial and report.summary["not_scanned"] > 0:
+        sys.stderr.write(
+            f"partial scan: {report.summary['not_scanned']} path(s) not scanned\n"
+        )
+        return 5
 
     fail_over_gb = getattr(args, "fail_over_gb", None)
     if fail_over_gb is not None:
@@ -164,6 +196,25 @@ def register(parser: argparse.ArgumentParser) -> None:
         default=None,
         metavar="N",
         help="Exit with code 3 if candidate bytes exceed N GiB (N > 0).",
+    )
+    parser.add_argument(
+        "--jobs",
+        type=_positive_int,
+        default=DEFAULT_SCAN_JOBS,
+        metavar="N",
+        help=f"Parallel du batch worker count (integer >= 1; default {DEFAULT_SCAN_JOBS}).",
+    )
+    parser.add_argument(
+        "--budget-seconds",
+        type=_positive_float,
+        default=None,
+        metavar="N",
+        help="Soft scan time budget in seconds (> 0); unvisited paths are marked not_scanned.",
+    )
+    parser.add_argument(
+        "--fail-on-partial",
+        action="store_true",
+        help="Exit with code 5 if --budget-seconds leaves any paths not scanned.",
     )
     parser.set_defaults(func=run_scan)
 

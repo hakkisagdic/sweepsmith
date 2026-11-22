@@ -117,7 +117,10 @@ class TestScanFailOverGbGate(helpers.SandboxTestCase):
         self._make_candidate_node_project(scan_root, size_bytes=60 * MiB)
 
         fixed_dt = datetime(2026, 11, 21, 19, 0, 0, tzinfo=UTC)
-        with mock.patch("sweepsmith.report.datetime") as mock_dt:
+        with (
+            mock.patch("sweepsmith.report.datetime") as mock_dt,
+            mock.patch("sweepsmith.engine._monotonic", return_value=100.0),
+        ):
             mock_dt.now.return_value = fixed_dt
 
             rc_plain, out_plain, err_plain = self._run_scan_cli(scan_root)
