@@ -107,3 +107,31 @@ Items emitted by `provider = "processes"` use `cls = "unknown"`, `category = "ot
 | `plan` | `array[object]` | Filtered candidate item records (`Item.to_dict()` schema, including provider extensions such as `process` or git worktree fields). |
 | `total_bytes` | `integer` | Sum of `size_bytes` across all items in `plan`. |
 | `total_items` | `integer` | Number of items in `plan`. |
+
+## Review schema
+
+`sweepsmith review --json` emits a read-only UTF-8 JSON object (`schema_version = 1`; nothing is deleted or moved, and entries never carry an `action`) listing untracked, non-ignored git entries classified as `"junk"` or `"work"`.
+
+> **Privacy / local-only warning:** Untracked file and folder names can contain sensitive or personal information. Keep `sweepsmith review` output local and never log, commit, or upload it to a public place.
+
+### Top-level keys (`review`)
+
+| Key | Type | Description |
+|---|---|---|
+| `schema_version` | `integer` | Review schema version (currently `1`). |
+| `generated_at` | `string` | UTC ISO-8601 timestamp (`YYYY-MM-DDTHH:MM:SSZ`). |
+| `repos_scanned` | `integer` | Number of git repositories discovered and inspected (`0` when none are found). |
+| `entries` | `array[object]` | Untracked, non-ignored entries sorted by `repo`, class (`junk` before `work`), `size_bytes` descending, and `path`. |
+| `totals` | `object` | Aggregate byte counts: `{"junk_bytes": integer, "work_bytes": integer}`. |
+
+### `entries[]` keys
+
+| Key | Type | Description |
+|---|---|---|
+| `repo` | `string` | Filesystem path to the enclosing git repository or linked worktree. |
+| `path` | `string` | Repository-relative path returned by `git status --porcelain=v1 -z --ignored=no -unormal` (trailing `/` retained for directory entries). |
+| `class` | `string` | `"junk"` if matching built-in junk patterns (`*.log`, `*.orig`, `*.rej`, `*.tmp`, `*.swp`, `*.bak`, `.DS_Store`, directories named `tmp`, `shots`, `.shots`, `judge`, `screenshots`, or names ending in `" 2"` / `" 2.ext"`), otherwise `"work"`. |
+| `size_bytes` | `integer` | Measured size in bytes from `du -skP` (`kb * 1024`), or `0` on measurement error. |
+| `age_days` | `number` | Days since the entry's `lstat` mtime (for directories, the directory's own mtime is used). |
+
+Tool folders `.claude`, `.kiro`, `.polyctl`, and `agent-mail` are skipped by default; additional folder names or repo-relative subpaths can be appended via `review_skip = [...]` in `machine.toml`.
