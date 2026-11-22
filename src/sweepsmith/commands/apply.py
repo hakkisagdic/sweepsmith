@@ -1,0 +1,177 @@
+"""`sweepsmith apply` subcommand: re-verify plan candidates and quarantine on same volume."""
+
+from __future__ import annotations
+
+import argparse
+import math
+import os
+import sys
+import time
+from pathlib import Path
+
+from sweepsmith.commands.scan import _resolve_home, _resolve_state_dir
+from sweepsmith.config import load_machine_config
+from sweepsmith.engine import resolve_scan_roots
+from sweepsmith.inuse import InUseChecker
+from sweepsmith.model import ScanContext
+from sweepsmith.quarantine import (
+    DEFAULT_MAX_GB,
+    PlanLoadError,
+    QuarantineLockError,
+    apply_plan,
+    format_apply_json,
+    format_apply_text,
+    load_plan_entries,
+)
+from sweepsmith.rules import load_default_rules, load_rules_file
+from sweepsmith.run import Runner
+
+COMMAND_NAME = "apply"
+COMMAND_HELP = (
+    "Re-verify a JSON plan and quarantine eligible items on the same volume "
+    "(dry-run by default; pass --yes to execute)."
+)
+
+
+def _positive_float(raw: str) -> float:
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid number: {raw!r}") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError(
+            f"must be a finite number > 0, got {raw!r}"
+        )
+    return value
+
+
+def run_apply(args: argparse.Namespace) -> int:
+    """Execute the apply subcommand (dry-run by default; `--yes` quarantines items)."""
+    if args.plan == "-":
+        raw_plan = sys.stdin.read()
+        source = "<stdin>"
+    else:
+        plan_path = Path(args.plan)
+        try:
+            raw_plan = plan_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            sys.stderr.write(f"cannot read plan file {plan_path}: {exc}\n")
+            return 2
+        source = str(plan_path)
+
+    try:
+        entries = load_plan_entries(raw_plan, source=source)
+    except PlanLoadError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 2
+
+    home = _resolve_home(args.home)
+    state_dir = _resolve_state_dir(args.state_dir, home)
+    warnings: list[str] = []
+
+    machine_path = Path(args.machine) if args.machine else None
+    machine = load_machine_config(
+        machine_path,
+        home=home,
+        warnings=warnings,
+        warn_missing=bool(args.machine),
+    )
+
+    if args.rules:
+        loaded_rules = load_rules_file(Path(args.rules))
+    else:
+        loaded_rules = load_default_rules()
+    warnings.extend(loaded_rules.errors)
+
+    roots = resolve_scan_roots(args.roots, machine)
+    runner = Runner()
+    inuse = InUseChecker(runner, home=home, roots=roots)
+    ctx = ScanContext(
+        roots=roots,
+        rules=loaded_rules.rules,
+        machine=machine,
+        runner=runner,
+        inuse=inuse,
+        now=time.time(),
+        home=home,
+        state_dir=state_dir,
+        env=dict(os.environ),
+        warnings=warnings,
+        machine_config_path=machine_path,
+    )
+
+    try:
+        result = apply_plan(
+            entries,
+            ctx=ctx,
+            yes=bool(args.yes),
+            max_gb=args.max_gb,
+        )
+    except QuarantineLockError as exc:
+        sys.stderr.write(f"refused: {exc}\n")
+        return 1
+    except ValueError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 2
+
+    output = format_apply_json(result) if args.json else format_apply_text(result)
+    sys.stdout.write(output)
+    return result.exit_code
+
+
+def register(parser: argparse.ArgumentParser) -> None:
+    """Register CLI flags for `sweepsmith apply`."""
+    parser.add_argument(
+        "--plan",
+        required=True,
+        metavar="FILE",
+        help="Path to JSON plan produced by `sweepsmith plan --json` (or '-' for stdin).",
+    )
+    parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="Execute the quarantine moves (without --yes, runs as dry-run).",
+    )
+    parser.add_argument(
+        "--max-gb",
+        type=_positive_float,
+        default=DEFAULT_MAX_GB,
+        metavar="N",
+        help=f"Maximum GiB to move in one run (default: {DEFAULT_MAX_GB:g}).",
+    )
+    parser.add_argument(
+        "--root",
+        action="append",
+        dest="roots",
+        metavar="PATH",
+        help="Root directory to scan for re-verification (repeatable; defaults to machine.toml roots or cwd).",
+    )
+    parser.add_argument(
+        "--machine",
+        metavar="FILE",
+        help="Path to machine.toml (overrides ~/.config/sweepsmith/machine.toml).",
+    )
+    parser.add_argument(
+        "--state-dir",
+        metavar="DIR",
+        help="Override state directory used for quarantine storage and lockfile.",
+    )
+    parser.add_argument(
+        "--rules",
+        metavar="FILE",
+        help="Override rules TOML file instead of bundled default rules.",
+    )
+    parser.add_argument(
+        "--home",
+        metavar="DIR",
+        help="Override home directory used for built-in protection and defaults.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit JSON result to stdout instead of human-readable text.",
+    )
+    parser.set_defaults(func=run_apply)
+
+
+__all__ = ["COMMAND_HELP", "COMMAND_NAME", "register", "run_apply"]
