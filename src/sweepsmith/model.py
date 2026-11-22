@@ -143,6 +143,8 @@ class ScanContext:
     state_dir: Path
     env: Mapping[str, str]
     warnings: list[str] = field(default_factory=list)
+    machine_config_path: Path | None = None
+    _worktree_hot_cache: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
 
 __all__ = [

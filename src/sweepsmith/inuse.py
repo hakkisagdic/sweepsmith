@@ -257,6 +257,28 @@ class InUseChecker:
 
         return InUseStatus(in_use=False, unsure=False)
 
+    def check_cwd(self, target: Path | str) -> InUseStatus:
+        """Check whether any running process has cwd equal to or beneath target."""
+        self._ensure_loaded()
+        if self._unsure_reason:
+            return InUseStatus(in_use=False, unsure=True, reason=self._unsure_reason)
+
+        norm_target = normalize_open_path(target)
+        if not norm_target:
+            return InUseStatus(in_use=False, unsure=False)
+
+        prefix = "/" if norm_target == "/" else norm_target + "/"
+        for proc_path, pid, source, _ in self._proc_uses:
+            if source == "cwd" and (
+                proc_path == norm_target or proc_path.startswith(prefix)
+            ):
+                return InUseStatus(
+                    in_use=True,
+                    unsure=False,
+                    reason=f"worktree in use by running process {pid} (cwd)",
+                )
+        return InUseStatus(in_use=False, unsure=False)
+
 
 __all__ = [
     "LSOF_CWD_ARGV",

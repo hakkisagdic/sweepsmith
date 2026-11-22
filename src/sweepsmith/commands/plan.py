@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from sweepsmith.config import load_machine_config
-from sweepsmith.engine import category_for_kind, scan_all
+from sweepsmith.engine import category_for_kind, resolve_scan_roots, scan_all
 from sweepsmith.inuse import InUseChecker
 from sweepsmith.model import ActionSpec, Item, ScanContext, Verdict
 from sweepsmith.report import REPORT_CATEGORIES, SCHEMA_VERSION, format_bytes
@@ -189,12 +189,7 @@ def run_plan(args: argparse.Namespace) -> int:
         loaded_rules = load_default_rules()
     warnings.extend(loaded_rules.errors)
 
-    if args.roots:
-        roots = tuple(Path(r) for r in args.roots)
-    elif machine.roots:
-        roots = machine.roots
-    else:
-        roots = (Path.cwd(),)
+    roots = resolve_scan_roots(args.roots, machine)
 
     runner = Runner()
     inuse = InUseChecker(runner, home=home, roots=roots)
@@ -210,6 +205,7 @@ def run_plan(args: argparse.Namespace) -> int:
         state_dir=state_dir,
         env=dict(os.environ),
         warnings=warnings,
+        machine_config_path=machine_path,
     )
 
     scanned = scan_all(ctx)

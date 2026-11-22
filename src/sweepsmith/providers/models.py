@@ -215,6 +215,7 @@ def _discover_hf_hub_dirs(ctx: ScanContext) -> list[Path]:
 def _scan_hf_hub(ctx: ScanContext, hub_dirs: list[Path]) -> list[Item]:
     items: list[Item] = []
     extra_protected = getattr(ctx.machine, "protected", ())
+    mc_path = getattr(ctx, "machine_config_path", None)
 
     for hub_dir in hub_dirs:
         if not os.path.lexists(hub_dir) or hub_dir.is_symlink() or not hub_dir.is_dir():
@@ -223,7 +224,9 @@ def _scan_hf_hub(ctx: ScanContext, hub_dirs: list[Path]) -> list[Item]:
             hub_dir,
             home=ctx.home,
             state_dir=ctx.state_dir,
+            machine_config_path=mc_path,
             extra_protected=extra_protected,
+            roots=ctx.roots,
         ):
             continue
 
@@ -245,7 +248,9 @@ def _scan_hf_hub(ctx: ScanContext, hub_dirs: list[Path]) -> list[Item]:
                 entry_path,
                 home=ctx.home,
                 state_dir=ctx.state_dir,
+                machine_config_path=mc_path,
                 extra_protected=extra_protected,
+                roots=ctx.roots,
             ):
                 continue
 
@@ -393,6 +398,7 @@ def _scan_loose_weights(
     items: list[Item] = []
     seen_files: set[str] = set()
     extra_protected = getattr(ctx.machine, "protected", ())
+    mc_path = getattr(ctx, "machine_config_path", None)
 
     for root in ctx.roots:
         if not os.path.lexists(root) or root.is_symlink() or not root.is_dir():
@@ -409,7 +415,9 @@ def _scan_loose_weights(
                 current_dir,
                 home=ctx.home,
                 state_dir=ctx.state_dir,
+                machine_config_path=mc_path,
                 extra_protected=extra_protected,
+                roots=ctx.roots,
             ):
                 continue
 
@@ -441,7 +449,9 @@ def _scan_loose_weights(
                         entry_path,
                         home=ctx.home,
                         state_dir=ctx.state_dir,
+                        machine_config_path=mc_path,
                         extra_protected=extra_protected,
+                        roots=ctx.roots,
                     ):
                         stack.append((entry_path, active_repo_cfg))
                     continue
@@ -454,7 +464,9 @@ def _scan_loose_weights(
                     entry_path,
                     home=ctx.home,
                     state_dir=ctx.state_dir,
+                    machine_config_path=mc_path,
                     extra_protected=extra_protected,
+                    roots=ctx.roots,
                 ):
                     continue
                 if norm_entry in seen_files:
