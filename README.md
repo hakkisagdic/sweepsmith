@@ -27,6 +27,10 @@ PYTHONPATH=src python3 -m sweepsmith scan --root /path/to/workspace --fail-over-
 PYTHONPATH=src python3 -m sweepsmith plan --root /path/to/workspace
 PYTHONPATH=src python3 -m sweepsmith plan --root /path/to/workspace --category caches --min-size-mb 100 --min-age-days 14
 PYTHONPATH=src python3 -m sweepsmith plan --root /path/to/workspace --json
+
+# Read-only review of untracked, non-ignored files in git repos (output stays local; filenames may be sensitive)
+PYTHONPATH=src python3 -m sweepsmith review --root /path/to/workspace
+PYTHONPATH=src python3 -m sweepsmith review --root /path/to/workspace --json
 ```
 
 See [docs/REPORT.md](docs/REPORT.md) for the full JSON report schema.
