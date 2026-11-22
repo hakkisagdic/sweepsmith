@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import sys
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -191,6 +192,56 @@ class ExcludeApplyPurgeTests(helpers.SandboxTestCase):
         rc, _, err = self._invoke(["restore", alpha_o, *self.common])
         self.assertEqual(rc, 0, err)
         self.assertTrue((self.projects["alpha"] / "target" / "debug" / "a.rlib").exists())
+
+    # aliases and case --------------------------------------------------
+    def _alias_entries(self) -> dict[str, str]:
+        alpha = self.projects["alpha"]
+        out = {"case": str(alpha.parent / "Alpha")}
+        real = os.path.realpath(alpha)
+        if real.startswith("/private/"):
+            out["private"] = real[len("/private"):]
+        else:
+            out["private"] = str(alpha)
+        link = self.tmp / "alias-link"
+        link.symlink_to(self.root, target_is_directory=True)
+        out["symlink"] = str(link / "alpha")
+        return out
+
+    def test_apply_honours_case_alias_and_symlink_entries(self) -> None:
+        if sys.platform != "darwin":
+            self.skipTest("case folding is applied on macOS only")
+        plan = self._make_plan()
+        for kind, entry in self._alias_entries().items():
+            with self.subTest(kind=kind):
+                ex = self._write_list(f"deny-{kind}.txt", entry)
+                rc, payload, err = self._apply(plan, "--exclude-file", str(ex))
+                res = self._by_path(payload)[str(self.projects["alpha"] / "target")]
+                self.assertEqual(res["status"], "skipped", err)
+                self.assertEqual(res["reason"], EXPECTED_REASON)
+                self.assertTrue((self.projects["alpha"] / "target").is_dir())
+                for row in self._manifest():
+                    self.assertNotEqual(
+                        row["original_path"], str(self.projects["alpha"] / "target")
+                    )
+
+    def test_purge_honours_case_alias_and_symlink_entries(self) -> None:
+        if sys.platform != "darwin":
+            self.skipTest("case folding is applied on macOS only")
+        self._quarantine_all(self._make_plan())
+        self._age_manifest(48)
+        alpha_o = str(self.projects["alpha"] / "target")
+        for kind, entry in self._alias_entries().items():
+            with self.subTest(kind=kind):
+                ex = self._write_list(f"deny-{kind}.txt", entry)
+                rc, payload, err = self._purge("--exclude-file", str(ex))
+                res = {r["original_path"]: r for r in payload["results"]}
+                self.assertEqual(res[alpha_o]["status"], "skipped", err)
+                self.assertEqual(res[alpha_o]["reason"], EXPECTED_REASON)
+                qpath = next(
+                    r["quarantine_path"] for r in self._manifest()
+                    if r.get("event") == "quarantine" and r["original_path"] == alpha_o
+                )
+                self.assertTrue(Path(qpath).exists())
 
     # config default ----------------------------------------------------
     def test_machine_toml_exclude_file_key_is_parsed(self) -> None:

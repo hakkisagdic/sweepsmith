@@ -32,6 +32,25 @@ def _norm(path: Path | str) -> str:
     return os.path.normpath(os.fspath(path))
 
 
+def _fold(text: str) -> str:
+    """Case-fold on macOS, whose default volumes are case-insensitive."""
+    return text.casefold() if sys.platform == "darwin" else text
+
+
+def _path_forms(path: Path | str) -> tuple[str, ...]:
+    """The path as written, without /private alias, and symlink-resolved."""
+    from .detect import normalize_fs_path
+
+    norm = _norm(path)
+    forms = [norm]
+    try:
+        forms.append(normalize_fs_path(norm))
+        forms.append(os.path.realpath(norm))
+    except (OSError, ValueError):
+        pass
+    return tuple(dict.fromkeys(forms))
+
+
 @dataclass(frozen=True)
 class ExcludeList:
     """Compiled exclude entries."""
@@ -46,21 +65,26 @@ class ExcludeList:
 
     def matches(self, path: Path | str) -> bool:
         """Return True if path (or one of its ancestors) is excluded."""
-        norm = _norm(path)
-        for ex in self.paths:
-            if norm == ex or norm.startswith(ex.rstrip("/") + "/"):
-                return True
-        for pre in self.path_prefixes:
-            if norm.startswith(pre):
-                return True
-        if self.names or self.name_prefixes:
-            for seg in norm.split("/"):
-                if not seg:
-                    continue
-                if seg in self.names:
+        names = tuple(_fold(n) for n in self.names)
+        name_prefixes = tuple(_fold(n) for n in self.name_prefixes)
+        paths = tuple(_fold(p) for p in self.paths)
+        path_prefixes = tuple(_fold(p) for p in self.path_prefixes)
+        for form in _path_forms(path):
+            norm = _fold(form)
+            for ex in paths:
+                if norm == ex or norm.startswith(ex.rstrip("/") + "/"):
                     return True
-                if any(seg.startswith(p) for p in self.name_prefixes):
+            for pre in path_prefixes:
+                if norm.startswith(pre):
                     return True
+            if names or name_prefixes:
+                for seg in norm.split("/"):
+                    if not seg:
+                        continue
+                    if seg in names:
+                        return True
+                    if any(seg.startswith(p) for p in name_prefixes):
+                        return True
         return False
 
 
@@ -83,9 +107,13 @@ def parse_exclude_lines(lines: Iterable[str], *, home: Path) -> ExcludeList:
             line = str(home) + line[1:]
         if "/" in line:
             if prefix:
-                path_prefixes.append(os.path.normpath(line) if not line.endswith("/") else line)
+                raw_prefix = os.path.normpath(line) if not line.endswith("/") else line
+                path_prefixes.append(raw_prefix)
+                for alt in _path_forms(raw_prefix)[1:]:
+                    # a trailing "/" prefix keeps its directory meaning
+                    path_prefixes.append(alt + "/" if line.endswith("/") else alt)
             else:
-                paths.append(_norm(line))
+                paths.extend(_path_forms(line))
         elif prefix:
             name_prefixes.append(line)
         else:
@@ -93,8 +121,8 @@ def parse_exclude_lines(lines: Iterable[str], *, home: Path) -> ExcludeList:
     return ExcludeList(
         names=tuple(names),
         name_prefixes=tuple(name_prefixes),
-        paths=tuple(paths),
-        path_prefixes=tuple(path_prefixes),
+        paths=tuple(dict.fromkeys(paths)),
+        path_prefixes=tuple(dict.fromkeys(path_prefixes)),
     )
 
 
