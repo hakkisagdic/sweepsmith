@@ -9,6 +9,12 @@ from pathlib import Path
 
 from sweepsmith.commands.scan import _resolve_home, _resolve_state_dir
 from sweepsmith.config import load_machine_config
+from sweepsmith.exclude import (
+    ExcludeFileError,
+    add_exclude_argument,
+    exclude_from_args,
+    report_exclude_error,
+)
 from sweepsmith.quarantine import (
     DEFAULT_PURGE_HOURS,
     PurgeDisabledError,
@@ -60,12 +66,18 @@ def run_purge(args: argparse.Namespace) -> int:
         return 2
 
     try:
+        exclude = exclude_from_args(args, home, machine)
+    except ExcludeFileError as exc:
+        return report_exclude_error(exc)
+
+    try:
         result = purge_quarantine(
             state_dir=state_dir,
             older_than_hours=args.older_than_hours,
             enabled=True,
             target_dir=args.dir,
             home=home,
+            exclude=exclude,
         )
     except PurgeDisabledError as exc:
         sys.stderr.write(f"{exc}\n")
@@ -126,6 +138,7 @@ def register(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Emit JSON result to stdout instead of human-readable text.",
     )
+    add_exclude_argument(parser)
     parser.set_defaults(func=run_purge)
 
 

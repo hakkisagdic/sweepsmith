@@ -19,6 +19,7 @@ from typing import Any
 
 from sweepsmith.detect import is_path_inside_roots, normalize_fs_path
 from sweepsmith.engine import is_protected, scan_all
+from sweepsmith.exclude import EXCLUDED_REASON, ExcludeList
 from sweepsmith.history import parse_utc_timestamp
 from sweepsmith.model import ActionKind, Cls, Item, ScanContext, Verdict
 from sweepsmith.report import format_bytes
@@ -482,6 +483,16 @@ def _append_apply_ledger(
     _append_jsonl_fsync(ledger_path, record)
 
 
+def _is_excluded(exclude: ExcludeList, path: str) -> bool:
+    """True when the path, or its symlink-resolved form, is on the exclude list."""
+    if exclude.matches(path):
+        return True
+    try:
+        return exclude.matches(os.path.realpath(path))
+    except (OSError, ValueError):
+        return False
+
+
 def apply_plan(
     plan_entries: Sequence[PlanEntry],
     *,
@@ -564,6 +575,10 @@ def apply_plan(
 
             if stopped_by_max_gb:
                 record_skip(entry, f"stopped: max-gb limit reached ({max_gb:g} GiB)")
+                continue
+
+            if ctx.exclude and _is_excluded(ctx.exclude, entry.path):
+                record_skip(entry, EXCLUDED_REASON)
                 continue
 
             fresh = fresh_by_key.get(key)
@@ -1039,6 +1054,7 @@ def purge_quarantine(
     target_dir: Path | str | None = None,
     home: Path | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    exclude: ExcludeList | None = None,
 ) -> PurgeResult:
     """Permanently remove expired entries strictly inside `<state-dir>/quarantine`."""
     if not enabled:
@@ -1164,6 +1180,19 @@ def purge_quarantine(
             if scope_real is not None and not (
                 q_entry_real == scope_real or q_entry_real.is_relative_to(scope_real)
             ):
+                continue
+
+            if exclude and _is_excluded(exclude, entry.original_path):
+                results.append(
+                    PurgeItemResult(
+                        manifest_id=entry.id,
+                        quarantine_path=entry.quarantine_path,
+                        original_path=entry.original_path,
+                        size_bytes=entry.size_bytes,
+                        status="skipped",
+                        reason=EXCLUDED_REASON,
+                    )
+                )
                 continue
 
             entry_dt = parse_utc_timestamp(entry.time)
@@ -1353,6 +1382,8 @@ def format_purge_text(result: PurgeResult) -> str:
                 )
             elif item.status == "kept":
                 lines.append(f"  [kept] {item.manifest_id} ({item.reason})")
+            elif item.status == "skipped":
+                lines.append(f"  [skipped] {item.manifest_id} ({item.reason})")
             else:
                 lines.append(f"  [refused] {item.manifest_id} ({item.reason})")
 
