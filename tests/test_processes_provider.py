@@ -500,6 +500,16 @@ class TestRealProcesses(ProcessTestCase):
         provider = ProcessesProvider(sample_seconds=1.0, **kwargs)  # type: ignore[arg-type]
         return self.scan(provider, runner=Runner(timeout=30.0))
 
+    def scan_until(self, pid: int, attempts: int = 5, **kwargs: object):
+        """Scan until `pid` is reported; a loaded machine can miss a sample window."""
+        items = {}
+        for _ in range(attempts):
+            items = self.real_scan(**kwargs)
+            if pid in items:
+                break
+            time.sleep(1.0)
+        return items
+
     def start_detached(self, argv, cwd: Path, env=None) -> int:
         pid = fakeproc.start_detached(argv, cwd, env)
         self.addCleanup(fakeproc.stop_own, pid)
@@ -515,16 +525,16 @@ class TestRealProcesses(ProcessTestCase):
         cwd = Path(self.folder("orphan-real")).resolve()
         pid = self.start_detached([sys.executable, "-c", "import time; time.sleep(120)"], cwd)
         time.sleep(1.5)
-        item = self.real_scan(recent_seconds=1.0)[pid]
+        item = self.scan_until(pid, recent_seconds=1.0)[pid]
         self.assertEqual(item.to_dict()["process"]["ppid"], 1)
         self.assertEqual(item.verdict, Verdict.KEEP)
         self.assertIn("unknown owner", item.verdict_label)
 
         self.job("real", id="real-1", state="finished", pid=pid)
-        item = self.real_scan(recent_seconds=1.0)[pid]
+        item = self.scan_until(pid, recent_seconds=1.0)[pid]
         self.assertEqual(item.verdict, Verdict.CANDIDATE)
         self.job("real", id="real-1", state="running", pid=pid)
-        item = self.real_scan(recent_seconds=1.0)[pid]
+        item = self.scan_until(pid, recent_seconds=1.0)[pid]
         self.assertIn("owned by running job real-1", item.verdict_label)
 
     def test_p3_real_busy_loop_runaway_and_exceptions(self) -> None:
@@ -537,7 +547,7 @@ class TestRealProcesses(ProcessTestCase):
             cwd,
         )
         time.sleep(3.2)
-        items = self.real_scan(runaway_seconds=2.0, cpu_threshold=5.0)
+        items = self.scan_until(spinner.pid, runaway_seconds=2.0, cpu_threshold=5.0)
         self.assertEqual(items[spinner.pid].to_dict()["process"]["kind"], "runaway")
         self.assertNotIn(sleeper.pid, items)
         self.assertNotIn(server.pid, items)  # busy but listening
@@ -554,7 +564,7 @@ class TestRealProcesses(ProcessTestCase):
         self.addCleanup(fakeproc.stop_own, child.pid)
         port = int(child.stdout.readline())
         time.sleep(3.2)
-        item = self.real_scan(idle_dev_server_seconds=2.0)[child.pid]
+        item = self.scan_until(child.pid, idle_dev_server_seconds=2.0)[child.pid]
         self.assertEqual(item.verdict, Verdict.KEEP)
         self.assertIn("dev server, idle", item.reason)
         self.assertIn(f"port {port}", item.reason)

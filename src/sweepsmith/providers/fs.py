@@ -17,6 +17,7 @@ from sweepsmith.detect import (
     normalize_fs_path,
 )
 from sweepsmith.engine import can_descend, evaluate_fs_candidate, is_protected
+from sweepsmith.exclude import EXCLUDED_REASON
 from sweepsmith.model import (
     DEFAULT_SCAN_JOBS,
     ActionKind,
@@ -24,6 +25,8 @@ from sweepsmith.model import (
     Cls,
     Item,
     ScanContext,
+    Verdict,
+    make_item_id,
 )
 from sweepsmith.rules import Rule
 
@@ -279,12 +282,20 @@ def _match_name_rule(
     return None
 
 
+def _device_of(path: Path) -> int | None:
+    try:
+        return os.stat(path).st_dev
+    except OSError:
+        return None
+
+
 class FsProvider:
     """Read-only filesystem scanner driven by TOML rules, machine config, and repo config."""
 
     def __init__(self, *, batch_size: int = DU_BATCH_SIZE, _serial: bool = False) -> None:
         self._batch_size = max(1, int(batch_size))
         self._serial = _serial
+        self._root_devs: dict[str, int | None] = {}
 
     def scan(self, ctx: ScanContext) -> Iterable[Item]:
         fs_rules = [r for r in ctx.rules if isinstance(r, Rule) and r.provider == "fs"]
@@ -444,6 +455,10 @@ class FsProvider:
     ) -> list[tuple[Path, RepoConfig | None]]:
         extra_protected = getattr(ctx.machine, "protected", ())
         mc_path = getattr(ctx, "machine_config_path", None)
+        root_key = os.fspath(root)
+        if root_key not in self._root_devs:
+            self._root_devs[root_key] = _device_of(root)
+        root_dev = self._root_devs[root_key]
         if not can_descend(
             current_dir,
             home=ctx.home,
@@ -512,6 +527,28 @@ class FsProvider:
                 lstat = os.lstat(entry_path)
             except OSError as exc:
                 ctx.warnings.append(f"cannot stat {entry_path}: {exc}")
+                continue
+
+            exclude = getattr(ctx, "exclude", None)
+            if exclude and exclude.matches(entry_path):
+                # Excluded: reported as keep, never descended, never sized.
+                seen_paths.add(norm_entry)
+                items.append(
+                    Item(
+                        id=make_item_id("fs", "excluded", os.fspath(entry_path)),
+                        provider="fs",
+                        kind="excluded",
+                        path=os.fspath(entry_path),
+                        size_bytes=0,
+                        age_days=max(0.0, (ctx.now - lstat.st_mtime) / 86400.0),
+                        owner=None,
+                        cls=Cls.UNKNOWN,
+                        verdict=Verdict.KEEP,
+                        reason=EXCLUDED_REASON,
+                        action=ActionSpec(ActionKind.REPORT),
+                        undo="",
+                    )
+                )
                 continue
 
             if entry_is_symlink:
@@ -677,6 +714,9 @@ class FsProvider:
                 continue
 
             if entry_is_dir:
+                if root_dev is not None and lstat.st_dev != root_dev:
+                    # A mounted volume: never walk into it.
+                    continue
                 child_dirs.append((entry_path, active_repo_cfg))
 
         return child_dirs

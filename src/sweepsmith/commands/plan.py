@@ -16,6 +16,12 @@ from typing import Any
 
 from sweepsmith.config import load_machine_config
 from sweepsmith.engine import category_for_kind, resolve_scan_roots, scan_all
+from sweepsmith.exclude import (
+    ExcludeFileError,
+    add_exclude_argument,
+    exclude_from_args,
+    report_exclude_error,
+)
 from sweepsmith.inuse import InUseChecker
 from sweepsmith.model import ActionSpec, Item, ScanContext, Verdict
 from sweepsmith.report import REPORT_CATEGORIES, SCHEMA_VERSION, format_bytes
@@ -194,6 +200,10 @@ def run_plan(args: argparse.Namespace) -> int:
     runner = Runner()
     inuse = InUseChecker(runner, home=home, roots=roots)
     now = time.time()
+    try:
+        exclude = exclude_from_args(args, home)
+    except ExcludeFileError as exc:
+        return report_exclude_error(exc)
     ctx = ScanContext(
         roots=roots,
         rules=loaded_rules.rules,
@@ -206,6 +216,7 @@ def run_plan(args: argparse.Namespace) -> int:
         env=dict(os.environ),
         warnings=warnings,
         machine_config_path=machine_path,
+        exclude=exclude,
     )
 
     scanned = scan_all(ctx)
@@ -284,6 +295,7 @@ def register(parser: argparse.ArgumentParser) -> None:
         metavar="N",
         help="Extra minimum size filter in MiB applied on top of rule thresholds.",
     )
+    add_exclude_argument(parser)
     parser.set_defaults(func=run_plan)
 
 

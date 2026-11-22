@@ -67,6 +67,14 @@ Every bucket under `totals_by_category` (`deps/build`, `caches`, `temp`, `logs`,
 | `undo` | `string` | Recovery or rebuild hint (for example `"npm ci"` or `"cannot be undone; confirm required"`). |
 | `process` | `object` (optional) | Present on `provider = "processes"` findings; carries exact identity and runtime metrics re-checked by `sweepsmith stop-process`. |
 
+## Excluded items (`--exclude-file`)
+
+`scan`, `plan` and `apply` accept `--exclude-file PATH`: one entry per line, `#` comments and blank lines ignored. An entry without `/` is a name and matches any path segment with that name; an entry with `/` (or `~`) is a path and matches that path and everything under it; a trailing `*` makes the entry a prefix. A missing or unreadable file exits with code 2.
+
+Matching folders are not descended and not sized. They appear as `verdict = "keep"` with `reason = "excluded by --exclude-file"` (`verdict_label = "keep (excluded by --exclude-file)"`, `size_bytes = 0`, `action.kind = "report"`), so they can never be candidates and `apply` never touches them. Items other providers produce under an excluded path are demoted to the same keep entry.
+
+`timings_seconds` holds the per-provider wall time. Providers run concurrently, so the scan's wall time is close to the slowest provider rather than the sum.
+
 ## Process item extension (`items[].process`)
 
 Items emitted by `provider = "processes"` use `cls = "unknown"`, `category = "other"`, `kind` in `{"orphan", "runaway", "dev-server"}`, `path = "//process/<pid>"`, `size_bytes = rss_kb * 1024`, and `undo = "cannot be undone; confirm required"`. Candidate items carry `action = {"kind": "command", "argv": ["sweepsmith", "stop-process", "--pid", "<pid>"]}`; non-candidates carry `{"kind": "report", "argv": []}`.

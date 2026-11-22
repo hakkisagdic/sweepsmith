@@ -159,6 +159,8 @@ class ScanContext:
     jobs: int = DEFAULT_SCAN_JOBS
     timings: dict[str, float] = field(default_factory=dict)
     not_scanned: list[str] = field(default_factory=list)
+    exclude: Any = None
+    serial: bool = False
     _worktree_hot_cache: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
     _activity_cache: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
     _git_ignore_cache: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)

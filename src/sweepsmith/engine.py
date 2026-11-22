@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import dataclasses
 import fnmatch
 import os
 from collections import deque
 from collections.abc import Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic as _monotonic
@@ -27,6 +29,7 @@ from sweepsmith.detect import (
     is_symlink_escaping,
     normalize_fs_path,
 )
+from sweepsmith.exclude import EXCLUDED_REASON
 from sweepsmith.model import (
     ActionKind,
     ActionSpec,
@@ -710,11 +713,73 @@ def _provider_name(provider: object) -> str:
     return cls_name.lower()
 
 
+def _excluded_keep(item: Item) -> Item:
+    """Return a KEEP copy of an item that sits under an excluded path."""
+    return dataclasses.replace(
+        item,
+        verdict=Verdict.KEEP,
+        reason=EXCLUDED_REASON,
+        action=ActionSpec(ActionKind.REPORT),
+        undo="",
+    )
+
+
+@dataclasses.dataclass
+class _ProviderRun:
+    name: str
+    items: list[Item]
+    warnings: list[str]
+    not_scanned: list[str]
+    elapsed: float
+    skipped: bool = False
+
+
+def _run_provider(provider: object, ctx: ScanContext, *, shared: bool) -> _ProviderRun:
+    """Run one provider. With shared=False it gets private warnings/not_scanned lists."""
+    prov_name = _provider_name(provider)
+    deadline = getattr(ctx, "deadline", None)
+    if deadline is not None and prov_name != "fs" and _monotonic() >= deadline:
+        return _ProviderRun(
+            prov_name,
+            [],
+            [f"budget exceeded; skipped provider: {prov_name}"],
+            [],
+            0.0,
+            skipped=True,
+        )
+    run_ctx = ctx if shared else dataclasses.replace(ctx, warnings=[], not_scanned=[])
+    started = _monotonic()
+    try:
+        provider_items = list(provider.scan(run_ctx))  # type: ignore[attr-defined]
+        errors: list[str] = []
+    except Exception as exc:  # noqa: BLE001 - one failing provider must not stop the scan
+        # Class name only: the message can hold paths.
+        errors = [f"provider_error: {prov_name}: {type(exc).__name__}"]
+        provider_items = []
+    elapsed = max(0.0, _monotonic() - started)
+    if shared:
+        ctx.warnings.extend(errors)
+        return _ProviderRun(prov_name, provider_items, [], [], elapsed)
+    return _ProviderRun(
+        prov_name,
+        provider_items,
+        [*run_ctx.warnings, *errors],
+        list(run_ctx.not_scanned),
+        elapsed,
+    )
+
+
 def scan_all(
     ctx: ScanContext,
     providers: Sequence[object] | None = None,
 ) -> list[Item]:
-    """Run all providers and enforce final protected-path filtering."""
+    """Run all providers and enforce final protected-path filtering.
+
+    Providers run concurrently (one thread each) unless ``ctx.serial`` is set, the
+    context is not a dataclass, or there is only one provider. Every provider gets
+    private warning and not-scanned lists; the results are merged in the original
+    provider order, so the report does not depend on thread timing.
+    """
     if providers is None:
         from sweepsmith.providers import discover_providers
 
@@ -725,28 +790,36 @@ def scan_all(
     extra_protected = getattr(ctx.machine, "protected", ())
     mc_path = getattr(ctx, "machine_config_path", None)
     timings = getattr(ctx, "timings", None)
-    deadline = getattr(ctx, "deadline", None)
+    exclude = getattr(ctx, "exclude", None)
+
+    concurrent = (
+        len(active_providers) > 1
+        and not getattr(ctx, "serial", False)
+        and dataclasses.is_dataclass(ctx)
+        and not isinstance(ctx, type)
+    )
+    runs: list[_ProviderRun]
+    if concurrent:
+        with ThreadPoolExecutor(
+            max_workers=len(active_providers), thread_name_prefix="sweepsmith-provider"
+        ) as pool:
+            futures = [
+                pool.submit(_run_provider, provider, ctx, shared=False)
+                for provider in active_providers
+            ]
+            runs = [f.result() for f in futures]
+    else:
+        runs = [_run_provider(provider, ctx, shared=True) for provider in active_providers]
+
     results: list[Item] = []
-    for provider in active_providers:
-        prov_name = _provider_name(provider)
-        if deadline is not None and prov_name != "fs" and _monotonic() >= deadline:
-            ctx.warnings.append(f"budget exceeded; skipped provider: {prov_name}")
-            if isinstance(timings, dict):
-                timings[prov_name] = 0.0
-            continue
-
-        started = _monotonic()
-        try:
-            provider_items = list(provider.scan(ctx))  # type: ignore[attr-defined]
-        except Exception as exc:  # noqa: BLE001 - one failing provider must not stop the scan
-            # Class name only: the message can hold paths.
-            ctx.warnings.append(f"provider_error: {prov_name}: {type(exc).__name__}")
-            provider_items = []
-        elapsed = max(0.0, _monotonic() - started)
+    for run in runs:
+        ctx.warnings.extend(run.warnings)
+        if run.not_scanned and ctx.not_scanned is not None:
+            ctx.not_scanned.extend(run.not_scanned)
         if isinstance(timings, dict):
-            timings[prov_name] = elapsed
+            timings[run.name] = run.elapsed
 
-        for item in provider_items:
+        for item in run.items:
             if is_protected(
                 item.path,
                 home=ctx.home,
@@ -756,6 +829,8 @@ def scan_all(
                 roots=ctx.roots,
             ):
                 continue
+            if exclude and item.reason != EXCLUDED_REASON and exclude.matches(item.path):
+                item = _excluded_keep(item)
             results.append(item)
 
     results.sort(key=lambda it: (it.provider, it.path, it.id))
