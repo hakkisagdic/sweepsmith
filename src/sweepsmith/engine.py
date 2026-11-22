@@ -8,6 +8,7 @@ from collections import deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic as _monotonic
 
 from sweepsmith.config import (
     DEFAULT_HOT_HOURS,
@@ -642,6 +643,19 @@ def evaluate_fs_candidate(
     )
 
 
+def _provider_name(provider: object) -> str:
+    explicit = getattr(provider, "name", None)
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+    mod = getattr(type(provider), "__module__", "")
+    if mod.startswith("sweepsmith.providers."):
+        return mod.rsplit(".", 1)[-1]
+    cls_name = type(provider).__name__
+    if cls_name.endswith("Provider") and len(cls_name) > len("Provider"):
+        cls_name = cls_name[: -len("Provider")]
+    return cls_name.lower()
+
+
 def scan_all(
     ctx: ScanContext,
     providers: Sequence[object] | None = None,
@@ -656,9 +670,24 @@ def scan_all(
 
     extra_protected = getattr(ctx.machine, "protected", ())
     mc_path = getattr(ctx, "machine_config_path", None)
+    timings = getattr(ctx, "timings", None)
+    deadline = getattr(ctx, "deadline", None)
     results: list[Item] = []
     for provider in active_providers:
-        for item in provider.scan(ctx):  # type: ignore[attr-defined]
+        prov_name = _provider_name(provider)
+        if deadline is not None and prov_name != "fs" and _monotonic() >= deadline:
+            ctx.warnings.append(f"budget exceeded; skipped provider: {prov_name}")
+            if isinstance(timings, dict):
+                timings[prov_name] = 0.0
+            continue
+
+        started = _monotonic()
+        provider_items = list(provider.scan(ctx))  # type: ignore[attr-defined]
+        elapsed = max(0.0, _monotonic() - started)
+        if isinstance(timings, dict):
+            timings[prov_name] = elapsed
+
+        for item in provider_items:
             if is_protected(
                 item.path,
                 home=ctx.home,

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
-import hashlib
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
+
+DEFAULT_SCAN_JOBS = 3
 
 
 class Cls(StrEnum):
@@ -125,7 +128,7 @@ class Item:
 
 def make_item_id(provider: str, kind: str, path_or_ref: str) -> str:
     """Create a deterministic short identifier for a provider/kind/path tuple."""
-    digest = hashlib.sha256(f"{provider}:{kind}:{path_or_ref}".encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(f"{provider}:{kind}:{path_or_ref}".encode()).hexdigest()
     return digest[:16]
 
 
@@ -144,10 +147,15 @@ class ScanContext:
     env: Mapping[str, str]
     warnings: list[str] = field(default_factory=list)
     machine_config_path: Path | None = None
+    deadline: float | None = None
+    jobs: int = DEFAULT_SCAN_JOBS
+    timings: dict[str, float] = field(default_factory=dict)
+    not_scanned: list[str] = field(default_factory=list)
     _worktree_hot_cache: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
 
 __all__ = [
+    "DEFAULT_SCAN_JOBS",
     "ActionKind",
     "ActionSpec",
     "Cls",
