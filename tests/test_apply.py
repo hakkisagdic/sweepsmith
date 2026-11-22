@@ -282,7 +282,7 @@ class TestApplyCommand(helpers.SandboxTestCase):
         outside_file = self.tmp / "outside-dir" / "important.txt"
         self.write_sized_file(outside_file, 2048, age_days=30)
 
-        plan_path, plan_data = self._plan_to_file(scan_root)
+        _plan_path, plan_data = self._plan_to_file(scan_root)
         template = dict(plan_data["plan"][0])
 
         tracked_with_forged_id = dict(template)

@@ -1336,8 +1336,10 @@ def format_apply_json(result: ApplyResult, *, indent: int = 2) -> str:
 def format_purge_text(result: PurgeResult) -> str:
     """Render a `PurgeResult` as human-readable text."""
     lines: list[str] = [
-        f"sweepsmith purge (older than {result.older_than_hours:g}h; "
-        f"dir={result.quarantine_dir})"
+        (
+            f"sweepsmith purge (older than {result.older_than_hours:g}h; "
+            f"dir={result.quarantine_dir})"
+        )
     ]
     lines.append("")
     if not result.results:

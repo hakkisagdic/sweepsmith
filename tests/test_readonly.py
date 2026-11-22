@@ -244,69 +244,89 @@ class TestReadOnlyAndCli(helpers.SandboxTestCase):
                 continue
 
             tree = ast.parse(text, filename=str(path))
+            self._check_ast_node(
+                tree,
+                path=path,
+                rel_posix=rel_posix,
+                quarantine_rel=quarantine_rel,
+                forbidden_calls=forbidden_calls,
+            )
 
-            def check_node(node: ast.AST, func_name: str | None = None) -> None:
-                current_func = (
-                    node.name
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                    else func_name
-                )
-                if isinstance(node, ast.Import):
-                    for alias in node.names:
-                        if alias.name == "subprocess":
-                            self.assertEqual(
-                                path.name,
-                                "run.py",
-                                f"only run.py may import subprocess, found in {path}",
-                            )
-                elif isinstance(node, ast.ImportFrom):
-                    if node.module == "subprocess":
-                        self.assertEqual(
-                            path.name,
-                            "run.py",
-                            f"only run.py may import from subprocess, found in {path}",
-                        )
-                elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-                    pair = (node.value.id, node.attr)
-                    if pair in forbidden_calls:
-                        if rel_posix == quarantine_rel:
-                            if pair == ("os", "rename"):
-                                pass
-                            elif pair in {
-                                ("shutil", "rmtree"),
-                                ("os", "unlink"),
-                                ("os", "rmdir"),
-                            }:
-                                if current_func is None or not (
-                                    current_func.startswith("_purge_")
-                                    or current_func.startswith("purge")
-                                ):
-                                    self.fail(
-                                        f"mutating call {pair} outside purge function in {path}: {current_func}"
-                                    )
-                            else:
-                                self.fail(f"forbidden attribute {pair} in {path}")
-                        else:
-                            self.fail(f"forbidden attribute {pair} in {path}")
-                elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                    is_os_mod = (
-                        isinstance(node.func.value, ast.Name)
-                        and node.func.value.id == "os"
+    def _check_ast_node(
+        self,
+        node: ast.AST,
+        *,
+        path: Path,
+        rel_posix: str,
+        quarantine_rel: str,
+        forbidden_calls: set[tuple[str, str]],
+        func_name: str | None = None,
+    ) -> None:
+        current_func = (
+            node.name
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            else func_name
+        )
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "subprocess":
+                    self.assertEqual(
+                        path.name,
+                        "run.py",
+                        f"only run.py may import subprocess, found in {path}",
                     )
-                    if not is_os_mod and node.func.attr in {"unlink", "rmdir", "rename"}:
-                        self.fail(f"forbidden Path method .{node.func.attr}() in {path}")
-                    if (
-                        not is_os_mod
-                        and node.func.attr == "replace"
-                        and len(node.args) == 1
-                        and not node.keywords
-                    ):
-                        self.fail(f"forbidden Path.replace() in {path}")
+        elif isinstance(node, ast.ImportFrom):
+            if node.module == "subprocess":
+                self.assertEqual(
+                    path.name,
+                    "run.py",
+                    f"only run.py may import from subprocess, found in {path}",
+                )
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            pair = (node.value.id, node.attr)
+            if pair in forbidden_calls:
+                if rel_posix == quarantine_rel:
+                    if pair == ("os", "rename"):
+                        pass
+                    elif pair in {
+                        ("shutil", "rmtree"),
+                        ("os", "unlink"),
+                        ("os", "rmdir"),
+                    }:
+                        if current_func is None or not current_func.startswith(
+                            ("_purge_", "purge")
+                        ):
+                            self.fail(
+                                f"mutating call {pair} outside purge function in {path}: {current_func}"
+                            )
+                    else:
+                        self.fail(f"forbidden attribute {pair} in {path}")
+                else:
+                    self.fail(f"forbidden attribute {pair} in {path}")
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            is_os_mod = (
+                isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "os"
+            )
+            if not is_os_mod and node.func.attr in {"unlink", "rmdir", "rename"}:
+                self.fail(f"forbidden Path method .{node.func.attr}() in {path}")
+            if (
+                not is_os_mod
+                and node.func.attr == "replace"
+                and len(node.args) == 1
+                and not node.keywords
+            ):
+                self.fail(f"forbidden Path.replace() in {path}")
 
-                for child in ast.iter_child_nodes(node):
-                    check_node(child, current_func)
-
-            check_node(tree)
+        for child in ast.iter_child_nodes(node):
+            self._check_ast_node(
+                child,
+                path=path,
+                rel_posix=rel_posix,
+                quarantine_rel=quarantine_rel,
+                forbidden_calls=forbidden_calls,
+                func_name=current_func,
+            )
 
     def test_k3_scan_plan_and_dryrun_apply_remain_readonly(self) -> None:
         for cmd_name in ("scan.py", "plan.py"):
