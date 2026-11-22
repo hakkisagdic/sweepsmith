@@ -359,9 +359,9 @@ def repo_activity(
 
 
 __all__ = [
+    "MAX_ACTIVITY_WALK_ENTRIES",
     "Activity",
     "GitIgnoreResult",
-    "MAX_ACTIVITY_WALK_ENTRIES",
     "check_git_ignored",
     "find_repo_root",
     "repo_activity",

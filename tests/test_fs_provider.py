@@ -69,15 +69,15 @@ class TestFsProviderAndReport(helpers.SandboxTestCase):
         outside_dir.mkdir()
         self.write_sized_file(outside_dir / "keep-me.txt", 1024, age_days=30)
 
-        # 1. Node project: old (10d) & large (51 MiB) -> candidate, regenerable
+        # 1. Node project: old (20d) & large (51 MiB) -> candidate, regenerable
         node_old_large = scan_root / "node-old-large"
-        self.write_sized_file(node_old_large / "package.json", 32, age_days=10)
+        self.write_sized_file(node_old_large / "package.json", 32, age_days=20)
         self.write_sized_file(
             node_old_large / "node_modules" / "pkg" / "bundle.bin",
             51 * MiB,
-            age_days=10,
+            age_days=20,
         )
-        self.set_tree_age(node_old_large, 10)
+        self.set_tree_age(node_old_large, 20)
 
         # 2. Node project: recent (2d) & large -> keep
         node_recent = scan_root / "node-recent"
@@ -89,15 +89,15 @@ class TestFsProviderAndReport(helpers.SandboxTestCase):
         )
         self.set_tree_age(node_recent, 2)
 
-        # 3. Node project: old (10d) & small (1 MiB) -> keep
+        # 3. Node project: old (20d) & small (1 MiB) -> keep
         node_small = scan_root / "node-small"
-        self.write_sized_file(node_small / "package.json", 32, age_days=10)
+        self.write_sized_file(node_small / "package.json", 32, age_days=20)
         self.write_sized_file(
             node_small / "node_modules" / "pkg" / "small.bin",
             1 * MiB,
-            age_days=10,
+            age_days=20,
         )
-        self.set_tree_age(node_small, 10)
+        self.set_tree_age(node_small, 20)
 
         # 4. Rust project: old target/ beside Cargo.toml -> candidate
         rust_proj = scan_root / "rust-proj"
@@ -109,11 +109,11 @@ class TestFsProviderAndReport(helpers.SandboxTestCase):
 
         # 5. Python project: old .venv beside pyproject.toml -> candidate
         py_proj = scan_root / "py-proj"
-        self.write_sized_file(py_proj / "pyproject.toml", 40, age_days=10)
+        self.write_sized_file(py_proj / "pyproject.toml", 40, age_days=20)
         self.write_sized_file(
-            py_proj / ".venv" / "lib" / "mod.py", 2048, age_days=10
+            py_proj / ".venv" / "lib" / "mod.py", 2048, age_days=20
         )
-        self.set_tree_age(py_proj, 10)
+        self.set_tree_age(py_proj, 20)
 
         # 6. Orphan node_modules without package.json -> keep
         orphan = scan_root / "orphan-node"
@@ -209,37 +209,37 @@ class TestFsProviderAndReport(helpers.SandboxTestCase):
     def test_k4_sweepsmith_toml_keep_and_reject_outside_paths(self) -> None:
         root = self.work_dir / "repos"
         repo_valid = root / "valid-repo"
-        self.write_sized_file(repo_valid / "package.json", 32, age_days=10)
+        self.write_sized_file(repo_valid / "package.json", 32, age_days=20)
         self.write_sized_file(
-            repo_valid / "node_modules" / "pkg" / "big.bin", 51 * MiB, age_days=10
+            repo_valid / "node_modules" / "pkg" / "big.bin", 51 * MiB, age_days=20
         )
         (repo_valid / ".sweepsmith.toml").write_text(
             'keep = ["node_modules"]\nowner = "team-x"\n',
             encoding="utf-8",
         )
-        self.set_tree_age(repo_valid, 10)
+        self.set_tree_age(repo_valid, 20)
 
         repo_bad_abs = root / "bad-abs-repo"
-        self.write_sized_file(repo_bad_abs / "package.json", 32, age_days=10)
+        self.write_sized_file(repo_bad_abs / "package.json", 32, age_days=20)
         self.write_sized_file(
-            repo_bad_abs / "node_modules" / "pkg" / "big.bin", 51 * MiB, age_days=10
+            repo_bad_abs / "node_modules" / "pkg" / "big.bin", 51 * MiB, age_days=20
         )
         (repo_bad_abs / ".sweepsmith.toml").write_text(
             'keep = ["node_modules", "/etc/passwd"]\n',
             encoding="utf-8",
         )
-        self.set_tree_age(repo_bad_abs, 10)
+        self.set_tree_age(repo_bad_abs, 20)
 
         repo_bad_dotdot = root / "bad-dotdot-repo"
-        self.write_sized_file(repo_bad_dotdot / "package.json", 32, age_days=10)
+        self.write_sized_file(repo_bad_dotdot / "package.json", 32, age_days=20)
         self.write_sized_file(
-            repo_bad_dotdot / "node_modules" / "pkg" / "big.bin", 51 * MiB, age_days=10
+            repo_bad_dotdot / "node_modules" / "pkg" / "big.bin", 51 * MiB, age_days=20
         )
         (repo_bad_dotdot / ".sweepsmith.toml").write_text(
             'keep = ["node_modules", "../other/**"]\n',
             encoding="utf-8",
         )
-        self.set_tree_age(repo_bad_dotdot, 10)
+        self.set_tree_age(repo_bad_dotdot, 20)
 
         items, report = self._scan_with_context(roots=(root,))
         by_path = {it.path: it for it in items}
@@ -330,6 +330,8 @@ rebuild = "cargo build"
             "totals_by_category",
             "totals_by_class",
             "items",
+            "activity_days",
+            "tier",
             "verdict_label",
             "action",
             "undo",
@@ -439,19 +441,19 @@ rebuild = "cargo build"
 
     def test_terraform_providers_candidate_and_tfstate_never_listed(self) -> None:
         tf_proj = self.work_dir / "infra"
-        self.write_sized_file(tf_proj / "main.tf", 64, age_days=10)
-        self.write_sized_file(tf_proj / "terraform.tfstate", 512, age_days=10)
-        self.write_sized_file(tf_proj / "terraform.tfstate.backup", 512, age_days=10)
-        self.write_sized_file(tf_proj / ".terraform.lock.hcl", 256, age_days=10)
+        self.write_sized_file(tf_proj / "main.tf", 64, age_days=20)
+        self.write_sized_file(tf_proj / "terraform.tfstate", 512, age_days=20)
+        self.write_sized_file(tf_proj / "terraform.tfstate.backup", 512, age_days=20)
+        self.write_sized_file(tf_proj / ".terraform.lock.hcl", 256, age_days=20)
         self.write_sized_file(
-            tf_proj / ".terraform" / "providers" / "provider.bin", 8192, age_days=10
+            tf_proj / ".terraform" / "providers" / "provider.bin", 8192, age_days=20
         )
-        self.set_tree_age(tf_proj, 10)
+        self.set_tree_age(tf_proj, 20)
 
         file_only = self.work_dir / "tf-file-only"
-        self.write_sized_file(file_only / "main.tf", 64, age_days=10)
-        self.write_sized_file(file_only / ".terraform", 128, age_days=10)
-        self.set_tree_age(file_only, 10)
+        self.write_sized_file(file_only / "main.tf", 64, age_days=20)
+        self.write_sized_file(file_only / ".terraform", 128, age_days=20)
+        self.set_tree_age(file_only, 20)
 
         items, _ = self._scan_with_context(roots=(tf_proj, file_only))
         by_path = {it.path: it for it in items}
@@ -476,25 +478,25 @@ rebuild = "cargo build"
         mono = self.work_dir / "monorepo"
 
         web = mono / "apps" / "web"
-        self.write_sized_file(web / "package.json", 64, age_days=10)
-        self.write_sized_file(web / ".next" / "trace", 2048, age_days=10)
-        self.write_sized_file(web / ".turbo" / "turbo-build.bin", 2048, age_days=10)
+        self.write_sized_file(web / "package.json", 64, age_days=20)
+        self.write_sized_file(web / ".next" / "trace", 2048, age_days=20)
+        self.write_sized_file(web / ".turbo" / "turbo-build.bin", 2048, age_days=20)
 
         turbo_only = mono / "packages" / "shared"
-        self.write_sized_file(turbo_only / "turbo.json", 64, age_days=10)
-        self.write_sized_file(turbo_only / ".turbo" / "cache.bin", 2048, age_days=10)
+        self.write_sized_file(turbo_only / "turbo.json", 64, age_days=20)
+        self.write_sized_file(turbo_only / ".turbo" / "cache.bin", 2048, age_days=20)
 
         py_svc = mono / "services" / "api"
-        self.write_sized_file(py_svc / "mypy.ini", 32, age_days=10)
-        self.write_sized_file(py_svc / "ruff.toml", 32, age_days=10)
-        self.write_sized_file(py_svc / "setup.cfg", 32, age_days=10)
-        self.write_sized_file(py_svc / ".mypy_cache" / "meta.json", 2048, age_days=10)
-        self.write_sized_file(py_svc / ".ruff_cache" / "0.1.0" / "cache", 2048, age_days=10)
-        self.write_sized_file(py_svc / ".pytest_cache" / "README.md", 512, age_days=10)
+        self.write_sized_file(py_svc / "mypy.ini", 32, age_days=20)
+        self.write_sized_file(py_svc / "ruff.toml", 32, age_days=20)
+        self.write_sized_file(py_svc / "setup.cfg", 32, age_days=20)
+        self.write_sized_file(py_svc / ".mypy_cache" / "meta.json", 2048, age_days=20)
+        self.write_sized_file(py_svc / ".ruff_cache" / "0.1.0" / "cache", 2048, age_days=20)
+        self.write_sized_file(py_svc / ".pytest_cache" / "README.md", 512, age_days=20)
 
         tf_env = mono / "infra" / "staging"
-        self.write_sized_file(tf_env / "main.tf", 64, age_days=10)
-        self.write_sized_file(tf_env / ".terraform" / "modules" / "mod.json", 1024, age_days=10)
+        self.write_sized_file(tf_env / "main.tf", 64, age_days=20)
+        self.write_sized_file(tf_env / ".terraform" / "modules" / "mod.json", 1024, age_days=20)
 
         stray = mono / "notes" / "unrelated"
         for dirname in (
@@ -505,9 +507,9 @@ rebuild = "cargo build"
             ".turbo",
             ".terraform",
         ):
-            self.write_sized_file(stray / dirname / "data.bin", 2048, age_days=10)
+            self.write_sized_file(stray / dirname / "data.bin", 2048, age_days=20)
 
-        self.set_tree_age(mono, 10)
+        self.set_tree_age(mono, 20)
 
         items, _ = self._scan_with_context(roots=(mono,))
         by_path = {it.path: it for it in items}

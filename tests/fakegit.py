@@ -77,13 +77,19 @@ class FakeRepo:
         *,
         message: str = "update",
         cwd: Path | None = None,
+        commit_ts: float | None = None,
     ) -> str:
         target_root = self.repo if cwd is None else cwd
         file_path = target_root / rel_path
         file_path.parent.mkdir(parents=True, exist_ok=True)
         file_path.write_text(content, encoding="utf-8")
-        self.git("add", rel_path, cwd=target_root)
-        self.git("commit", "-m", message, cwd=target_root)
+        commit_env = dict(self.env)
+        if commit_ts is not None:
+            ts_str = f"@{int(commit_ts)} +0000"
+            commit_env["GIT_AUTHOR_DATE"] = ts_str
+            commit_env["GIT_COMMITTER_DATE"] = ts_str
+        _run_git(("add", rel_path), cwd=target_root, env=commit_env)
+        _run_git(("commit", "-m", message), cwd=target_root, env=commit_env)
         return self.git("rev-parse", "HEAD", cwd=target_root).stdout.strip()
 
     def push(

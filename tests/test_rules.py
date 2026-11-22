@@ -57,38 +57,51 @@ class TestRules(helpers.SandboxTestCase):
                 (".pytest_cache",),
                 ("pyproject.toml", "setup.py", "setup.cfg", "pytest.ini"),
                 "pytest",
+                "cache",
             ),
             "mypy-cache": (
                 (".mypy_cache",),
                 ("pyproject.toml", "mypy.ini"),
                 "mypy",
+                "cache",
             ),
             "ruff-cache": (
                 (".ruff_cache",),
                 ("pyproject.toml", "ruff.toml"),
                 "ruff check",
+                "cache",
             ),
             "next-build": (
                 (".next",),
                 ("package.json",),
                 "npm run build",
+                "build-other-config",
             ),
             "turbo-cache": (
                 (".turbo",),
                 ("package.json", "turbo.json"),
                 "turbo run build",
+                "cache",
             ),
             "terraform-providers": (
                 (".terraform",),
                 ("main.tf",),
                 "terraform init",
+                "deps-build",
             ),
         }
-        expected_proofs = ("not_open", "not_symlink", "inside_root", "marker_present")
-        for rule_id, (names, beside, rebuild) in expected_regenerable_pack.items():
+        expected_proofs = (
+            "not_open",
+            "not_symlink",
+            "inside_root",
+            "marker_present",
+            "git_ignored",
+        )
+        for rule_id, (names, beside, rebuild, expected_tier) in expected_regenerable_pack.items():
             rule = by_id[rule_id]
             self.assertEqual(rule.provider, "fs")
             self.assertEqual(rule.cls, Cls.REGENERABLE)
+            self.assertEqual(rule.tier, expected_tier)
             self.assertEqual(rule.prove, expected_proofs)
             self.assertEqual(rule.min_age_days, 7)
             self.assertEqual(rule.action.kind, ActionKind.RMTREE)
@@ -97,9 +110,33 @@ class TestRules(helpers.SandboxTestCase):
             self.assertEqual(rule.find.beside, beside)
             self.assertEqual(rule.rebuild, rebuild)
 
+        expected_tiers = {
+            "python-pycache": "cache",
+            "pytest-cache": "cache",
+            "mypy-cache": "cache",
+            "ruff-cache": "cache",
+            "turbo-cache": "cache",
+            "gradle-cache": "cache",
+            "project-build-dist": "build-other-config",
+            "rust-target": "build-other-config",
+            "next-build": "build-other-config",
+            "dotnet-bin-obj": "build-other-config",
+            "node-deps": "deps-build",
+            "python-venv": "deps-build",
+            "terraform-providers": "deps-build",
+        }
+        for rule in res.rules:
+            if rule.id in expected_tiers:
+                self.assertEqual(rule.tier, expected_tiers[rule.id], rule.id)
+                self.assertIn("git_ignored", rule.prove, rule.id)
+            else:
+                self.assertIsNone(rule.tier, rule.id)
+                self.assertNotIn("git_ignored", rule.prove, rule.id)
+
         node = by_id["node-deps"]
         self.assertEqual(node.provider, "fs")
         self.assertEqual(node.cls, Cls.REGENERABLE)
+        self.assertEqual(node.tier, "deps-build")
         self.assertEqual(node.min_age_days, 7)
         self.assertEqual(node.min_size_mb, 50)
         self.assertEqual(node.action.kind, ActionKind.RMTREE)
@@ -117,6 +154,7 @@ class TestRules(helpers.SandboxTestCase):
         self.assertEqual(dotnet.find.beside, ("*.csproj", "*.fsproj", "*.vbproj"))
         self.assertEqual(dotnet.find.kind, "build")
         self.assertEqual(dotnet.cls, Cls.REGENERABLE)
+        self.assertEqual(dotnet.tier, "build-other-config")
         self.assertEqual(dotnet.prove, expected_proofs)
         self.assertEqual(dotnet.min_age_days, 7)
         self.assertEqual(dotnet.min_size_mb, 0)

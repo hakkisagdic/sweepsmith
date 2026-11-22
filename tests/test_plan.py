@@ -64,7 +64,7 @@ class TestPlanCommand(helpers.SandboxTestCase):
     def test_check1_stale_vs_fresh_node_modules_listed_with_action_and_undo(self) -> None:
         scan_root = self.work_dir / "check1"
         stale = self._make_node_project(
-            scan_root, "stale-app", size_bytes=55 * MiB, age_days=10
+            scan_root, "stale-app", size_bytes=55 * MiB, age_days=20
         )
         fresh = self._make_node_project(
             scan_root, "fresh-app", size_bytes=55 * MiB, age_days=1
@@ -83,7 +83,7 @@ class TestPlanCommand(helpers.SandboxTestCase):
     def test_check2_json_output_parses_with_json_tool_and_sums_bytes(self) -> None:
         scan_root = self.work_dir / "check2"
         stale = self._make_node_project(
-            scan_root, "stale-app", size_bytes=55 * MiB, age_days=10
+            scan_root, "stale-app", size_bytes=55 * MiB, age_days=20
         )
         self._make_node_project(
             scan_root, "fresh-app", size_bytes=55 * MiB, age_days=1
@@ -123,7 +123,7 @@ class TestPlanCommand(helpers.SandboxTestCase):
     def test_check3_category_filter_single_and_repeated_union(self) -> None:
         scan_root = self.work_dir / "check3"
         stale_node = self._make_node_project(
-            scan_root, "node-app", size_bytes=55 * MiB, age_days=10
+            scan_root, "node-app", size_bytes=55 * MiB, age_days=20
         )
         uv_cache = scan_root / ".cache" / "uv"
         self.write_sized_file(uv_cache / "archive.bin", 58 * MiB, age_days=10)
@@ -166,14 +166,14 @@ class TestPlanCommand(helpers.SandboxTestCase):
     def test_check4_min_size_and_min_age_filters_only_tighten_rules(self) -> None:
         scan_root = self.work_dir / "check4"
         self._make_node_project(
-            scan_root, "sixty-mb-app", size_bytes=60 * MiB, age_days=10
+            scan_root, "sixty-mb-app", size_bytes=60 * MiB, age_days=14.5
         )
         # Fresh (2d) and small (10 MiB) items that fail rule thresholds
         self._make_node_project(
             scan_root, "recent-app", size_bytes=60 * MiB, age_days=2
         )
         self._make_node_project(
-            scan_root, "small-app", size_bytes=10 * MiB, age_days=10
+            scan_root, "small-app", size_bytes=10 * MiB, age_days=20
         )
 
         rc, out, err = self.invoke_cli(
@@ -211,19 +211,19 @@ class TestPlanCommand(helpers.SandboxTestCase):
     def test_check5_kept_by_repo_config_or_open_in_lsof_is_absent(self) -> None:
         scan_root = self.work_dir / "check5"
         kept_proj = scan_root / "kept-app"
-        self.write_sized_file(kept_proj / "package.json", 64, age_days=10)
+        self.write_sized_file(kept_proj / "package.json", 64, age_days=20)
         self.write_sized_file(
             kept_proj / "node_modules" / "pkg" / "bundle.bin",
             55 * MiB,
-            age_days=10,
+            age_days=20,
         )
         (kept_proj / ".sweepsmith.toml").write_text(
             'keep = ["node_modules"]\n', encoding="utf-8"
         )
-        self.set_tree_age(kept_proj, 10)
+        self.set_tree_age(kept_proj, 20)
 
         open_proj = self._make_node_project(
-            scan_root, "open-app", size_bytes=55 * MiB, age_days=10
+            scan_root, "open-app", size_bytes=55 * MiB, age_days=20
         )
         open_target = open_proj / "node_modules" / "pkg" / "bundle.bin"
 
@@ -239,7 +239,7 @@ class TestPlanCommand(helpers.SandboxTestCase):
     def test_check6_sandbox_listing_and_mtimes_unchanged_and_no_save_flag(self) -> None:
         scan_root = self.work_dir / "check6"
         self._make_node_project(
-            scan_root, "stale-app", size_bytes=55 * MiB, age_days=10
+            scan_root, "stale-app", size_bytes=55 * MiB, age_days=20
         )
         before = helpers.snapshot_tree(scan_root)
 
@@ -278,7 +278,7 @@ class TestPlanCommand(helpers.SandboxTestCase):
 
         scan_root = self.work_dir / "check8"
         self._make_node_project(
-            scan_root, "stale-app", size_bytes=55 * MiB, age_days=10
+            scan_root, "stale-app", size_bytes=55 * MiB, age_days=20
         )
         self._make_node_project(
             scan_root, "fresh-app", size_bytes=55 * MiB, age_days=1
