@@ -12,7 +12,6 @@ from time import monotonic as _monotonic
 
 from sweepsmith.activity import (
     check_git_ignored,
-    find_repo_root,
     repo_activity,
 )
 from sweepsmith.config import (
@@ -616,16 +615,14 @@ def evaluate_fs_candidate(
                 return make_keep("lane hot")
 
     if "git_ignored" in prove:
-        repo_root = find_repo_root(path, ctx.roots)
-        if repo_root is not None:
-            ig = check_git_ignored(path, ctx, repo_root=repo_root)
-            if ig.ignored is None:
-                reason = ig.unsure_reason or "git check-ignore failed"
-                if not reason.startswith("unsure: "):
-                    reason = f"unsure: {reason}"
-                return make_keep(reason)
-            if not ig.ignored:
-                return make_keep("not git-ignored")
+        ig = check_git_ignored(path, ctx)
+        if ig.ignored is None:
+            reason = ig.unsure_reason or "git check-ignore failed"
+            if not reason.startswith("unsure: "):
+                reason = f"unsure: {reason}"
+            return make_keep(reason)
+        if not ig.ignored:
+            return make_keep("not git-ignored")
 
     if tier is not None:
         act = repo_activity(path, ctx)

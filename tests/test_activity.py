@@ -689,6 +689,78 @@ class TestActivityTiersAndGitIgnore(helpers.SandboxTestCase):
         self.assertEqual(len(hist["rows"]), 2)
         self.assertTrue(all(r["measured"] for r in hist["rows"]))
 
+    def test_git_ignored_finds_repo_root_above_scan_root(self) -> None:
+        repo = self.work_dir / "subroot-repo"
+        self._init_git_repo(
+            repo,
+            gitignore="packages/ignored-app/dist/\n",
+            commit_age_days=20.0,
+        )
+
+        tracked_app = repo / "packages" / "tracked-app"
+        self._commit_file(
+            repo,
+            "packages/tracked-app/package.json",
+            '{"name":"proj-a"}\n',
+            age_days=20.0,
+        )
+        self.write_sized_file(
+            tracked_app / "dist" / "bundle.bin",
+            11 * MiB,
+            age_days=20.0,
+        )
+        git_env = self._git_env(commit_ts=self.now - (20.0 * 86400.0))
+        fakegit._run_git(
+            ("add", "packages/tracked-app/dist/bundle.bin"),
+            cwd=repo,
+            env=git_env,
+        )
+        fakegit._run_git(("commit", "-m", "track dist"), cwd=repo, env=git_env)
+
+        ignored_app = repo / "packages" / "ignored-app"
+        self._commit_file(
+            repo,
+            "packages/ignored-app/package.json",
+            '{"name":"proj-b"}\n',
+            age_days=20.0,
+        )
+        self.write_sized_file(
+            ignored_app / "dist" / "bundle.bin",
+            11 * MiB,
+            age_days=20.0,
+        )
+
+        self.set_tree_age(repo, 20.0)
+
+        scan_root = repo / "packages"
+        ctx = self._make_ctx(roots=(scan_root,))
+        items = scan_all(ctx, providers=[FsProvider()])
+        by_path = {it.path: it for it in items}
+
+        tracked_item = by_path[str(tracked_app / "dist")]
+        self.assertEqual(tracked_item.rule_id, "project-build-dist")
+        self.assertEqual(tracked_item.verdict, Verdict.KEEP)
+        self.assertEqual(tracked_item.reason, "not git-ignored")
+
+        ignored_item = by_path[str(ignored_app / "dist")]
+        self.assertEqual(ignored_item.rule_id, "project-build-dist")
+        self.assertEqual(ignored_item.verdict, Verdict.CANDIDATE)
+
+        self.assertIsNone(activity.find_repo_root(tracked_app / "dist", (scan_root,)))
+        self.assertEqual(
+            activity.resolve_activity_unit(tracked_app / "dist", (scan_root,)),
+            (tracked_app, False),
+        )
+        self.assertEqual(activity.find_repo_root(tracked_app / "dist", None), repo)
+        self.assertEqual(
+            activity.check_git_ignored(tracked_app / "dist", ctx),
+            activity.GitIgnoreResult(ignored=False, unsure_reason=None),
+        )
+        self.assertEqual(
+            activity.check_git_ignored(ignored_app / "dist", ctx),
+            activity.GitIgnoreResult(ignored=True, unsure_reason=None),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -61,21 +61,49 @@ def _is_equal_or_under(norm_path: str, norm_prefix: str) -> bool:
     return norm_path == norm_prefix or norm_path.startswith(norm_prefix + "/")
 
 
-def find_repo_root(path: Path, roots: Iterable[Path]) -> Path | None:
-    """Return the nearest ancestor directory containing .git, bounded by scan roots."""
+def _has_git_marker(directory: Path) -> bool:
+    git_marker = directory / ".git"
+    try:
+        st = os.lstat(git_marker)
+        return stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)
+    except OSError:
+        return False
+
+
+def _walk_up_for_git_marker(start: Path) -> Path | None:
+    cur = start
+    while True:
+        if _has_git_marker(cur):
+            return cur
+        parent = cur.parent
+        if parent == cur:
+            return None
+        cur = parent
+
+
+def find_repo_root(path: Path, roots: Iterable[Path] | None = None) -> Path | None:
+    """Return nearest ancestor containing .git, bounded by roots when provided."""
+    if roots is None:
+        abs_parent = Path(os.path.abspath(os.fspath(path))).parent
+        found = _walk_up_for_git_marker(abs_parent)
+        if found is not None:
+            return found
+        try:
+            real_parent = Path(os.path.realpath(abs_parent))
+        except OSError:
+            return None
+        if real_parent != abs_parent:
+            return _walk_up_for_git_marker(real_parent)
+        return None
+
     norm_roots = [normalize_fs_path(r) for r in roots]
     cur = path.parent
     while True:
         norm_cur = normalize_fs_path(cur)
         if norm_roots and not any(_is_equal_or_under(norm_cur, nr) for nr in norm_roots):
             break
-        git_marker = cur / ".git"
-        try:
-            st = os.lstat(git_marker)
-            if stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode):
-                return cur
-        except OSError:
-            pass
+        if _has_git_marker(cur):
+            return cur
         if not norm_roots:
             break
         parent = cur.parent
@@ -102,7 +130,12 @@ def _rel_posix(path: Path, root: Path) -> str | None:
         try:
             rel = norm_p.relative_to(norm_r).as_posix()
         except ValueError:
-            return None
+            try:
+                real_p = Path(os.path.realpath(path.parent)) / path.name
+                real_r = Path(os.path.realpath(root))
+                rel = real_p.relative_to(real_r).as_posix()
+            except (OSError, ValueError):
+                return None
     if not rel or rel == ".":
         return None
     return rel
@@ -180,7 +213,7 @@ def check_git_ignored(
     repo_root: Path | None = None,
 ) -> GitIgnoreResult:
     """Verify via read-only `git check-ignore -q` that path is ignored inside its repo."""
-    root = repo_root if repo_root is not None else find_repo_root(path, ctx.roots)
+    root = repo_root if repo_root is not None else find_repo_root(path, None)
     if root is None:
         return GitIgnoreResult(ignored=True, unsure_reason=None)
 
