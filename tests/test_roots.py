@@ -33,6 +33,7 @@ class TestMachineConfigRootsAndReportOnly(helpers.SandboxTestCase):
         self.assertEqual(MachineConfig().hot_hours, 3.0)
         self.assertEqual(MachineConfig().warm_days, 3.0)
         self.assertEqual(MachineConfig().idle_days, 14.0)
+        self.assertFalse(MachineConfig().purge_enabled)
 
         machine_file = self.config_dir / "machine.toml"
         machine_file.write_text(
@@ -142,6 +143,27 @@ idle_days = 10
         self.assertEqual(tbl_cfg.warm_days, 3.0)
         self.assertEqual(len(tbl_warnings), 1)
         self.assertIn("activity", tbl_warnings[0])
+
+        purge_on = self.config_dir / "purge-on.toml"
+        purge_on.write_text("purge_enabled = true\n", encoding="utf-8")
+        purge_on_warnings: list[str] = []
+        purge_on_cfg = load_machine_config(
+            purge_on, home=self.home, warnings=purge_on_warnings
+        )
+        self.assertEqual(purge_on_warnings, [])
+        self.assertTrue(purge_on_cfg.purge_enabled)
+
+        for idx, bad_purge in enumerate(('purge_enabled = "true"\n', "purge_enabled = 1\n")):
+            with self.subTest(purge_case=idx):
+                bad_purge_file = self.config_dir / f"bad-purge-{idx}.toml"
+                bad_purge_file.write_text(bad_purge, encoding="utf-8")
+                bad_purge_warnings: list[str] = []
+                bad_purge_cfg = load_machine_config(
+                    bad_purge_file, home=self.home, warnings=bad_purge_warnings
+                )
+                self.assertFalse(bad_purge_cfg.purge_enabled)
+                self.assertEqual(len(bad_purge_warnings), 1)
+                self.assertIn("purge_enabled", bad_purge_warnings[0])
 
 
 class TestDotFolderRootsReportOnlyAndHotWorktrees(helpers.SandboxTestCase):

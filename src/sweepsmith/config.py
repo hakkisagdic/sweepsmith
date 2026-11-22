@@ -32,6 +32,7 @@ ALLOWED_MACHINE_KEYS = frozenset(
         "trash_advice_gb",
         "notify_cmd",
         "ledger_mirror",
+        "purge_enabled",
     }
 )
 ALLOWED_REPO_KEYS = frozenset({"keep", "outputs", "tmp_prefix", "owner"})
@@ -55,6 +56,7 @@ class MachineConfig:
     trash_advice_gb: float = 20.0
     notify_cmd: tuple[str, ...] = ()
     ledger_mirror: Path | None = None
+    purge_enabled: bool = False
 
 
 @dataclass(frozen=True)
@@ -276,6 +278,17 @@ def load_machine_config(
         else:
             _record_warning(warnings, f"machine config {cfg_path}: invalid ledger_mirror")
 
+    purge_enabled = False
+    if "purge_enabled" in data:
+        raw_purge = data["purge_enabled"]
+        if isinstance(raw_purge, bool):
+            purge_enabled = raw_purge
+        else:
+            _record_warning(
+                warnings,
+                f"machine config {cfg_path}: invalid purge_enabled, using false",
+            )
+
     return MachineConfig(
         roots=roots,
         protected=protected,
@@ -291,6 +304,7 @@ def load_machine_config(
         trash_advice_gb=trash_advice_gb,
         notify_cmd=notify_cmd,
         ledger_mirror=ledger_mirror,
+        purge_enabled=purge_enabled,
     )
 
 
