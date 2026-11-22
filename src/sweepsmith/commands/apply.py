@@ -12,6 +12,12 @@ from pathlib import Path
 from sweepsmith.commands.scan import _resolve_home, _resolve_state_dir
 from sweepsmith.config import load_machine_config
 from sweepsmith.engine import resolve_scan_roots
+from sweepsmith.exclude import (
+    ExcludeFileError,
+    add_exclude_argument,
+    exclude_from_args,
+    report_exclude_error,
+)
 from sweepsmith.inuse import InUseChecker
 from sweepsmith.model import ScanContext
 from sweepsmith.quarantine import (
@@ -86,6 +92,10 @@ def run_apply(args: argparse.Namespace) -> int:
     roots = resolve_scan_roots(args.roots, machine)
     runner = Runner()
     inuse = InUseChecker(runner, home=home, roots=roots)
+    try:
+        exclude = exclude_from_args(args, home)
+    except ExcludeFileError as exc:
+        return report_exclude_error(exc)
     ctx = ScanContext(
         roots=roots,
         rules=loaded_rules.rules,
@@ -98,6 +108,7 @@ def run_apply(args: argparse.Namespace) -> int:
         env=dict(os.environ),
         warnings=warnings,
         machine_config_path=machine_path,
+        exclude=exclude,
     )
 
     try:
@@ -171,6 +182,7 @@ def register(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Emit JSON result to stdout instead of human-readable text.",
     )
+    add_exclude_argument(parser)
     parser.set_defaults(func=run_apply)
 
 

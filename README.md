@@ -41,6 +41,9 @@ PYTHONPATH=src python3 -m sweepsmith scan --root /path/to/workspace --json
 PYTHONPATH=src python3 -m sweepsmith scan --root /path/to/workspace --jobs 3 --budget-seconds 900 --fail-on-partial
 PYTHONPATH=src python3 -m sweepsmith scan --root /path/to/workspace --fail-over-gb 10
 
+# Keep private folders out of the scan (names, path prefixes, trailing * = prefix; # comments)
+PYTHONPATH=src python3 -m sweepsmith scan --root /path/to/workspace --exclude-file /path/to/deny.txt
+
 # Read-only dry-run plan of actionable candidates (no changes are made)
 PYTHONPATH=src python3 -m sweepsmith plan --root /path/to/workspace
 PYTHONPATH=src python3 -m sweepsmith plan --root /path/to/workspace --category caches --min-size-mb 100 --min-age-days 14

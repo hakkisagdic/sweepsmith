@@ -12,6 +12,12 @@ from pathlib import Path
 
 from sweepsmith.config import load_machine_config
 from sweepsmith.engine import resolve_scan_roots, scan_all
+from sweepsmith.exclude import (
+    ExcludeFileError,
+    add_exclude_argument,
+    exclude_from_args,
+    report_exclude_error,
+)
 from sweepsmith.inuse import InUseChecker
 from sweepsmith.model import DEFAULT_SCAN_JOBS, ScanContext
 from sweepsmith.report import build_report, format_bytes, format_json, format_text
@@ -95,6 +101,10 @@ def run_scan(args: argparse.Namespace) -> int:
     deadline = (
         time.monotonic() + budget_seconds if budget_seconds is not None else None
     )
+    try:
+        exclude = exclude_from_args(args, home)
+    except ExcludeFileError as exc:
+        return report_exclude_error(exc)
     ctx = ScanContext(
         roots=roots,
         rules=loaded_rules.rules,
@@ -107,8 +117,10 @@ def run_scan(args: argparse.Namespace) -> int:
         env=dict(os.environ),
         warnings=warnings,
         machine_config_path=machine_path,
+        exclude=exclude,
         deadline=deadline,
         jobs=jobs,
+        serial=bool(getattr(args, "serial", False)),
     )
 
     items = scan_all(ctx)
@@ -216,6 +228,12 @@ def register(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Exit with code 5 if --budget-seconds leaves any paths not scanned.",
     )
+    parser.add_argument(
+        "--serial",
+        action="store_true",
+        help="Run providers one after another instead of concurrently (same results).",
+    )
+    add_exclude_argument(parser)
     parser.set_defaults(func=run_scan)
 
 

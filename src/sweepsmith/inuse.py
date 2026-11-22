@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+import threading
 from bisect import bisect_left
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -156,6 +157,7 @@ class InUseChecker:
                 self._extra_broad.add(norm_root)
 
         self._loaded = False
+        self._load_lock = threading.Lock()
         self._unsure_reason: str = ""
         self._open_set: set[str] = set()
         self._open_sorted: list[str] = []
@@ -166,10 +168,20 @@ class InUseChecker:
             return True
         return bool(_MACOS_VAR_FOLDERS_RE.match(norm_path))
 
+    def preload(self) -> None:
+        """Take the open-files snapshot now (so callers can overlap it with other work)."""
+        self._ensure_loaded()
+
     def _ensure_loaded(self) -> None:
-        if self._loaded:
-            return
-        self._loaded = True
+        # Providers run concurrently: the first caller loads, the others wait
+        # (the flag is set before loading, so an unlocked reader would see empty sets).
+        with self._load_lock:
+            if self._loaded:
+                return
+            self._loaded = True
+            self._load()
+
+    def _load(self) -> None:
 
         res = self._runner.run(["lsof", "-nP", "-F", "n"])
         if not res.ok:
