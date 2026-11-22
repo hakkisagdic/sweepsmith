@@ -122,7 +122,9 @@ def _is_path_or_repo_protected(target: Path, ctx: ScanContext) -> bool:
         target,
         home=ctx.home,
         state_dir=ctx.state_dir,
+        machine_config_path=getattr(ctx, "machine_config_path", None),
         extra_protected=(),
+        roots=ctx.roots,
     ):
         return True
 
@@ -145,6 +147,7 @@ def _discover_git_dirs(ctx: ScanContext) -> list[Path]:
     discovered: list[Path] = []
     seen_real: set[str] = set()
     extra_exact = _exact_protected_paths(ctx)
+    mc_path = getattr(ctx, "machine_config_path", None)
 
     for root in ctx.roots:
         if not os.path.lexists(root):
@@ -165,7 +168,9 @@ def _discover_git_dirs(ctx: ScanContext) -> list[Path]:
                 current,
                 home=ctx.home,
                 state_dir=ctx.state_dir,
+                machine_config_path=mc_path,
                 extra_protected=extra_exact,
+                roots=ctx.roots,
             ):
                 continue
 

@@ -12,10 +12,15 @@ import tomllib
 from typing import Any
 
 
+DEFAULT_HOT_HOURS = 3.0
+
 ALLOWED_MACHINE_KEYS = frozenset(
     {
         "roots",
         "protected",
+        "report_only",
+        "worktree_roots",
+        "hot_hours",
         "temp_prefixes",
         "sessions",
         "alarm_gb",
@@ -33,6 +38,9 @@ class MachineConfig:
 
     roots: tuple[Path, ...] = ()
     protected: tuple[Path, ...] = ()
+    report_only: tuple[str, ...] = ()
+    worktree_roots: tuple[Path, ...] = ()
+    hot_hours: float = DEFAULT_HOT_HOURS
     temp_prefixes: dict[str, str] = field(default_factory=dict)
     sessions: tuple[str, ...] = ()
     alarm_gb: float = 60.0
@@ -116,6 +124,36 @@ def load_machine_config(
         cfg_path=cfg_path,
         warnings=warnings,
     )
+    report_only = _parse_glob_path_list(
+        data.get("report_only"),
+        base_home=base_home,
+        field_name="report_only",
+        cfg_path=cfg_path,
+        warnings=warnings,
+    )
+    worktree_roots = _parse_path_list(
+        data.get("worktree_roots"),
+        base_home=base_home,
+        field_name="worktree_roots",
+        cfg_path=cfg_path,
+        warnings=warnings,
+    )
+
+    hot_hours = DEFAULT_HOT_HOURS
+    if "hot_hours" in data:
+        raw_hot = data["hot_hours"]
+        if (
+            not isinstance(raw_hot, bool)
+            and isinstance(raw_hot, (int, float))
+            and math.isfinite(float(raw_hot))
+            and float(raw_hot) >= 0
+        ):
+            hot_hours = float(raw_hot)
+        else:
+            _record_warning(
+                warnings,
+                f"machine config {cfg_path}: invalid hot_hours, using {DEFAULT_HOT_HOURS:g}",
+            )
 
     temp_prefixes: dict[str, str] = {}
     raw_prefixes = data.get("temp_prefixes", {})
@@ -189,6 +227,9 @@ def load_machine_config(
     return MachineConfig(
         roots=roots,
         protected=protected,
+        report_only=report_only,
+        worktree_roots=worktree_roots,
+        hot_hours=hot_hours,
         temp_prefixes=temp_prefixes,
         sessions=sessions,
         alarm_gb=alarm_gb,
@@ -196,6 +237,39 @@ def load_machine_config(
         notify_cmd=notify_cmd,
         ledger_mirror=ledger_mirror,
     )
+
+
+def _expand_home_relative_pattern(raw: str, home: Path) -> str:
+    if raw == "~":
+        return os.path.normpath(str(home))
+    if raw.startswith("~/"):
+        return os.path.normpath(str(home / raw[2:]))
+    if raw.startswith("/"):
+        return os.path.normpath(raw)
+    return os.path.normpath(str(home / raw))
+
+
+def _parse_glob_path_list(
+    raw: Any,
+    *,
+    base_home: Path,
+    field_name: str,
+    cfg_path: Path,
+    warnings: list[str] | None,
+) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+        _record_warning(warnings, f"machine config {cfg_path}: {field_name} must be a list of strings")
+        return ()
+    parsed: list[str] = []
+    for item in raw:
+        stripped = item.strip()
+        if not stripped:
+            _record_warning(warnings, f"machine config {cfg_path}: empty entry in {field_name}")
+            continue
+        parsed.append(_expand_home_relative_pattern(stripped, base_home))
+    return tuple(parsed)
 
 
 def _parse_path_list(
@@ -406,6 +480,7 @@ def matches_repo_glob(rel_posix: str, pattern: str) -> bool:
 __all__ = [
     "ALLOWED_MACHINE_KEYS",
     "ALLOWED_REPO_KEYS",
+    "DEFAULT_HOT_HOURS",
     "MachineConfig",
     "RepoConfig",
     "default_machine_config_path",

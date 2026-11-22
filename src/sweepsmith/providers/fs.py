@@ -187,6 +187,7 @@ class FsProvider:
     ) -> None:
         stack: list[tuple[Path, RepoConfig | None]] = [(root, None)]
         extra_protected = getattr(ctx.machine, "protected", ())
+        mc_path = getattr(ctx, "machine_config_path", None)
 
         while stack:
             current_dir, inherited_repo_cfg = stack.pop()
@@ -194,7 +195,9 @@ class FsProvider:
                 current_dir,
                 home=ctx.home,
                 state_dir=ctx.state_dir,
+                machine_config_path=mc_path,
                 extra_protected=extra_protected,
+                roots=ctx.roots,
             ):
                 continue
 
@@ -230,13 +233,17 @@ class FsProvider:
                     entry_path,
                     home=ctx.home,
                     state_dir=ctx.state_dir,
+                    machine_config_path=mc_path,
                     extra_protected=extra_protected,
+                    roots=ctx.roots,
                 ):
                     if entry_is_dir and can_descend(
                         entry_path,
                         home=ctx.home,
                         state_dir=ctx.state_dir,
+                        machine_config_path=mc_path,
                         extra_protected=extra_protected,
+                        roots=ctx.roots,
                     ):
                         stack.append((entry_path, active_repo_cfg))
                     continue
