@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import dataclasses
 import fnmatch
 import os
-from collections.abc import Iterable
+import threading
+from collections.abc import Callable, Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 from sweepsmith.config import RepoConfig, load_repo_config, matches_repo_glob
 from sweepsmith.detect import is_symlink_escaping, normalize_fs_path
@@ -710,21 +714,120 @@ def _evaluate_branch(
     )
 
 
+def _git_workers(ctx: ScanContext, count: int) -> int:
+    """Bounded worker count for per-repository git calls: min(8, cpu), 1 when serial."""
+    if getattr(ctx, "serial", False) or not dataclasses.is_dataclass(ctx):
+        return 1
+    return max(1, min(8, os.cpu_count() or 1, count))
+
+
+def _map_ordered(func: Callable[[Any], Any], values: Sequence[Any], workers: int) -> list[Any]:
+    """Apply func to every value, in a bounded pool, returning results in input order."""
+    if workers <= 1 or len(values) <= 1:
+        return [func(v) for v in values]
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="sweepsmith-git") as pool:
+        return list(pool.map(func, values))
+
+
 class GitProvider:
     """Read-only git scanner classifying worktrees and reporting local branches."""
 
     def __init__(self, *, real_mode: bool = False) -> None:
         self.real_mode = real_mode
 
-    def scan(self, ctx: ScanContext) -> Iterable[Item]:
-        discovered = _discover_git_dirs(ctx)
-        seen_repos: set[str] = set()
+    def _unsure_worktree_item(self, candidate_dir: Path, wt_res: Any, ctx: ScanContext) -> Item:
+        display_cand = map_display_path(candidate_dir, ctx.roots)
+        err = wt_res.reason or "git worktree list failed"
+        reason = err if err.startswith("unsure: ") else f"unsure: {err}"
+        return GitItem(
+            id=make_item_id("git", "worktree", os.fspath(display_cand)),
+            provider="git",
+            kind="worktree",
+            category="worktrees",
+            path=os.fspath(display_cand),
+            size_bytes=0,
+            age_days=0.0,
+            owner=None,
+            cls=Cls.UNKNOWN,
+            verdict=Verdict.KEEP,
+            reason=reason,
+            action=ActionSpec(ActionKind.REPORT),
+            undo="",
+            repo=os.fspath(display_cand),
+        )
+
+    def _scan_repo(
+        self, job: tuple[Any, list[Any]], ctx: ScanContext
+    ) -> tuple[list[Item], list[str]]:
+        """Evaluate one repository with private warnings; safe to run in a worker."""
+        main_wt, raw_worktrees = job
+        local_ctx = dataclasses.replace(ctx, warnings=[]) if dataclasses.is_dataclass(ctx) else ctx
+        display_repo = map_display_path(main_wt.path, ctx.roots)
         items: list[Item] = []
 
-        for candidate_dir in discovered:
-            wt_res = ctx.runner.run(
-                ["git", "-C", os.fspath(candidate_dir), "worktree", "list", "--porcelain"]
+        main_repo_cfg = _load_optional_repo_config(display_repo, local_ctx.warnings)
+        owner = main_repo_cfg.owner if main_repo_cfg is not None else None
+        refs_state = inspect_repo_refs(
+            main_wt.path,
+            ctx.runner,
+            real_mode=self.real_mode,
+        )
+
+        # Main worktree (raw_worktrees[0]) is never listed; evaluate linked worktrees only.
+        for wt in raw_worktrees[1:]:
+            display_wt = map_display_path(wt.path, ctx.roots)
+            if _is_path_or_repo_protected(display_wt, ctx):
+                continue
+            items.append(
+                _evaluate_worktree(
+                    wt=wt,
+                    display_wt=display_wt,
+                    main_wt_path=main_wt.path,
+                    display_repo=display_repo,
+                    refs_state=refs_state,
+                    main_repo_cfg=main_repo_cfg,
+                    ctx=local_ctx,
+                )
             )
+
+        for br in refs_state.local_branches:
+            items.append(
+                _evaluate_branch(
+                    br=br,
+                    main_wt_path=main_wt.path,
+                    display_repo=display_repo,
+                    refs_state=refs_state,
+                    owner=owner,
+                    ctx=local_ctx,
+                )
+            )
+        return items, ([] if local_ctx is ctx else local_ctx.warnings)
+
+    def scan(self, ctx: ScanContext) -> Iterable[Item]:
+        discovered = _discover_git_dirs(ctx)
+        workers = _git_workers(ctx, len(discovered))
+
+        # The in-use snapshot (lsof/ps) is taken once and shared; start it now so it
+        # overlaps with the `git worktree list` calls below instead of following them.
+        preload = getattr(ctx.inuse, "preload", None)
+        preload_thread: threading.Thread | None = None
+        if callable(preload) and workers > 1:
+            preload_thread = threading.Thread(target=preload, name="sweepsmith-inuse")
+            preload_thread.start()
+
+        # Stage 1: one `git worktree list` per discovered directory (bounded pool).
+        listings = _map_ordered(
+            lambda d: ctx.runner.run(
+                ["git", "-C", os.fspath(d), "worktree", "list", "--porcelain"]
+            ),
+            discovered,
+            workers,
+        )
+
+        # Stage 2 (sequential, discovery order): de-duplicate repositories.
+        seen_repos: set[str] = set()
+        slots: list[tuple[str, Any]] = []
+        for candidate_dir, wt_res in zip(discovered, listings, strict=True):
             if not wt_res.ok:
                 real_cand = os.path.normpath(os.path.realpath(os.fspath(candidate_dir)))
                 if real_cand in seen_repos:
@@ -732,27 +835,7 @@ class GitProvider:
                 seen_repos.add(real_cand)
                 if _is_path_or_repo_protected(candidate_dir, ctx):
                     continue
-                display_cand = map_display_path(candidate_dir, ctx.roots)
-                err = wt_res.reason or "git worktree list failed"
-                reason = err if err.startswith("unsure: ") else f"unsure: {err}"
-                items.append(
-                    GitItem(
-                        id=make_item_id("git", "worktree", os.fspath(display_cand)),
-                        provider="git",
-                        kind="worktree",
-                        category="worktrees",
-                        path=os.fspath(display_cand),
-                        size_bytes=0,
-                        age_days=0.0,
-                        owner=None,
-                        cls=Cls.UNKNOWN,
-                        verdict=Verdict.KEEP,
-                        reason=reason,
-                        action=ActionSpec(ActionKind.REPORT),
-                        undo="",
-                        repo=os.fspath(display_cand),
-                    )
-                )
+                slots.append(("item", self._unsure_worktree_item(candidate_dir, wt_res, ctx)))
                 continue
 
             raw_worktrees = parse_worktree_porcelain(wt_res.stdout)
@@ -770,44 +853,27 @@ class GitProvider:
                 main_wt.path, ctx
             ):
                 continue
+            slots.append(("repo", (main_wt, raw_worktrees)))
 
-            main_repo_cfg = _load_optional_repo_config(display_repo, ctx.warnings)
-            owner = main_repo_cfg.owner if main_repo_cfg is not None else None
-            refs_state = inspect_repo_refs(
-                main_wt.path,
-                ctx.runner,
-                real_mode=self.real_mode,
+        # Stage 3: evaluate each repository (bounded pool); merge in discovery order.
+        repo_jobs = [payload for kind, payload in slots if kind == "repo"]
+        repo_results = iter(
+            _map_ordered(
+                lambda job: self._scan_repo(job, ctx),
+                repo_jobs,
+                _git_workers(ctx, len(repo_jobs)),
             )
-
-            # Main worktree (raw_worktrees[0]) is never listed; evaluate linked worktrees only.
-            for wt in raw_worktrees[1:]:
-                display_wt = map_display_path(wt.path, ctx.roots)
-                if _is_path_or_repo_protected(display_wt, ctx):
-                    continue
-                items.append(
-                    _evaluate_worktree(
-                        wt=wt,
-                        display_wt=display_wt,
-                        main_wt_path=main_wt.path,
-                        display_repo=display_repo,
-                        refs_state=refs_state,
-                        main_repo_cfg=main_repo_cfg,
-                        ctx=ctx,
-                    )
-                )
-
-            for br in refs_state.local_branches:
-                items.append(
-                    _evaluate_branch(
-                        br=br,
-                        main_wt_path=main_wt.path,
-                        display_repo=display_repo,
-                        refs_state=refs_state,
-                        owner=owner,
-                        ctx=ctx,
-                    )
-                )
-
+        )
+        items: list[Item] = []
+        for kind, payload in slots:
+            if kind == "item":
+                items.append(payload)
+                continue
+            repo_items, repo_warnings = next(repo_results)
+            items.extend(repo_items)
+            ctx.warnings.extend(repo_warnings)
+        if preload_thread is not None:
+            preload_thread.join()
         return items
 
 

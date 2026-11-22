@@ -390,6 +390,31 @@ def _scan_ollama(ctx: ScanContext) -> list[Item]:
     return items
 
 
+_LOOSE_WALK_SKIP_DIRS = frozenset(
+    {
+        ".git",
+        "node_modules",
+        ".venv",
+        "venv",
+        "__pycache__",
+        ".next",
+        ".turbo",
+        ".gradle",
+        ".terraform",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+    }
+)
+
+
+def _entry_device(entry: os.DirEntry[str]) -> int | None:
+    try:
+        return entry.stat(follow_symlinks=False).st_dev
+    except OSError:
+        return None
+
+
 def _scan_loose_weights(
     ctx: ScanContext,
     *,
@@ -400,11 +425,16 @@ def _scan_loose_weights(
     extra_protected = getattr(ctx.machine, "protected", ())
     mc_path = getattr(ctx, "machine_config_path", None)
 
+    exclude = getattr(ctx, "exclude", None)
     for root in ctx.roots:
         if not os.path.lexists(root) or root.is_symlink() or not root.is_dir():
             continue
         if is_symlink_escaping(root, ctx.roots):
             continue
+        try:
+            root_dev: int | None = os.stat(root).st_dev
+        except OSError:
+            root_dev = None
 
         stack: list[tuple[Path, RepoConfig | None]] = [(root, None)]
         while stack:
@@ -445,6 +475,14 @@ def _scan_loose_weights(
                 if entry.is_dir(follow_symlinks=False):
                     if norm_entry in skip_dirs:
                         continue
+                    if entry.name in _LOOSE_WALK_SKIP_DIRS:
+                        # Dependency/build/cache trees: owned by the fs provider, and
+                        # walking them again was the bulk of this provider's time.
+                        continue
+                    if exclude and exclude.matches(entry_path):
+                        continue
+                    if root_dev is not None and _entry_device(entry) != root_dev:
+                        continue  # a mounted volume: never walk into it
                     if can_descend(
                         entry_path,
                         home=ctx.home,
