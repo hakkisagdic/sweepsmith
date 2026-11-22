@@ -140,3 +140,41 @@ Items emitted by `provider = "processes"` use `cls = "unknown"`, `category = "ot
 | `age_days` | `number` | Days since the entry's `lstat` mtime (for directories, the directory's own mtime is used). |
 
 Tool folders `.claude`, `.kiro`, `.polyctl`, and `agent-mail` are skipped by default; additional folder names or repo-relative subpaths can be appended via `review_skip = [...]` in `machine.toml`.
+
+## Apply, Restore & Purge
+
+### `sweepsmith apply --json`
+
+Dry-run by default; `--yes` quarantines eligible `regenerable` items (`rmtree` or `quarantine` action kinds) on the same filesystem volume.
+
+| Key | Type | Description |
+|---|---|---|
+| `dry_run` | `boolean` | `true` unless `--yes` was passed. |
+| `quarantine_dir` | `string` | Path to `<state-dir>/quarantine`. |
+| `max_gb` | `number` | Per-run byte cap in GiB (default `60.0`). |
+| `max_bytes` | `integer` | Per-run byte cap (`round(max_gb * 1024**3)`). |
+| `stopped_by_max_gb` | `boolean` | `true` if applying further items would exceed `max_bytes`. |
+| `moved_count` | `integer` | Count of items moved (or previewed in dry-run). |
+| `skipped_count` | `integer` | Count of skipped/refused items. |
+| `moved_bytes` | `integer` | Freshly measured bytes moved (or previewed in dry-run). |
+| `warnings` | `array[string]` | Non-fatal warnings from config, rule loading, or re-scan. |
+| `results` | `array[object]` | Per-item records (`id`, `path`, `status`, `reason`, `size_bytes`, `rule_id`, `cls`, `action`, `rebuild`, `manifest_id`, `quarantine_path`). |
+
+Exit codes for `apply`: `0` (no skipped items), `1` (lockfile held), `2` (invalid args or unreadable/invalid plan), `4` (partial: at least one item skipped).
+
+### Quarantine Manifest (`<state-dir>/quarantine/manifest.jsonl`)
+
+Append-only JSONL recording quarantine lifecycle events with `fsync`:
+
+- **`quarantine`**: `event`, `id` (`<YYYYmmdd-HHMMSS>/<n>`), `original_path`, `quarantine_path`, `size_bytes`, `rule_id`, `item_id`, `kind`, `cls`, `action`, `time` (UTC ISO-8601), `rebuild`.
+- **`restore`**: `event`, `id`, `original_path`, `quarantine_path`, `time`.
+- **`purge`**: `event`, `id`, `original_path`, `quarantine_path`, `size_bytes`, `rule_id`, `time`, `older_than_hours`.
+
+`<state-dir>/ledger.jsonl` also records one JSONL line (`kind` in `{"apply", "restore", "purge"}`) per action or refusal.
+
+### `restore` and `purge` Exit Codes
+
+| Command | `0` | `1` | `2` |
+|---|---|---|---|
+| `sweepsmith restore` | Restored cleanly | Refused (missing entry, target exists, missing parent, lock held, cross-volume) | Invalid or empty arguments |
+| `sweepsmith purge` | Completed without refusals | Refused (lock held, `--dir` or entry path outside quarantine, symlink) | Disabled (`purge_enabled = false` without `--i-know-purge-deletes`) or invalid arguments |
