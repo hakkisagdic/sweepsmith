@@ -33,6 +33,7 @@ ALLOWED_MACHINE_KEYS = frozenset(
         "notify_cmd",
         "ledger_mirror",
         "purge_enabled",
+        "exclude_file",
     }
 )
 ALLOWED_REPO_KEYS = frozenset({"keep", "outputs", "tmp_prefix", "owner"})
@@ -57,6 +58,7 @@ class MachineConfig:
     notify_cmd: tuple[str, ...] = ()
     ledger_mirror: Path | None = None
     purge_enabled: bool = False
+    exclude_file: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -289,6 +291,14 @@ def load_machine_config(
                 f"machine config {cfg_path}: invalid purge_enabled, using false",
             )
 
+    exclude_file: Path | None = None
+    if "exclude_file" in data:
+        raw_exclude = data["exclude_file"]
+        if isinstance(raw_exclude, str) and raw_exclude.strip():
+            exclude_file = _expand_user_path(raw_exclude.strip(), base_home)
+        else:
+            _record_warning(warnings, f"machine config {cfg_path}: invalid exclude_file")
+
     return MachineConfig(
         roots=roots,
         protected=protected,
@@ -305,6 +315,7 @@ def load_machine_config(
         notify_cmd=notify_cmd,
         ledger_mirror=ledger_mirror,
         purge_enabled=purge_enabled,
+        exclude_file=exclude_file,
     )
 
 

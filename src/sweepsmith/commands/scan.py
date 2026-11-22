@@ -102,7 +102,7 @@ def run_scan(args: argparse.Namespace) -> int:
         time.monotonic() + budget_seconds if budget_seconds is not None else None
     )
     try:
-        exclude = exclude_from_args(args, home)
+        exclude = exclude_from_args(args, home, machine)
     except ExcludeFileError as exc:
         return report_exclude_error(exc)
     ctx = ScanContext(

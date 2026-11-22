@@ -69,7 +69,11 @@ Every bucket under `totals_by_category` (`deps/build`, `caches`, `temp`, `logs`,
 
 ## Excluded items (`--exclude-file`)
 
-`scan`, `plan` and `apply` accept `--exclude-file PATH`: one entry per line, `#` comments and blank lines ignored. An entry without `/` is a name and matches any path segment with that name; an entry with `/` (or `~`) is a path and matches that path and everything under it; a trailing `*` makes the entry a prefix. A missing or unreadable file exits with code 2.
+`scan`, `plan`, `apply` and `purge` accept `--exclude-file PATH`: one entry per line, `#` comments and blank lines ignored. An entry without `/` is a name and matches any path segment with that name; an entry with `/` (or `~`) is a path and matches that path and everything under it; a trailing `*` makes the entry a prefix. A missing or unreadable file exits with code 2.
+
+A default list can be set with `exclude_file = "/path/to/deny.txt"` in `machine.toml` (`~` is expanded). The flag overrides the configured file. A configured file that is missing or unreadable exits with code 2 (fail closed); nothing is changed.
+
+`apply` refuses any plan entry whose path (or its symlink-resolved path) matches the list, even one hand-written or taken from a saved scan made without the list: the result is `status = "skipped"` with `reason = "excluded by --exclude-file"`, nothing is moved, and (as for any skipped item) the exit code is `4`. `purge` leaves a quarantined entry whose `original_path` matches the list on disk and in the manifest (`status = "skipped"`, same reason); it stays restorable. `restore` is not affected by the list.
 
 Matching folders are not descended and not sized. They appear as `verdict = "keep"` with `reason = "excluded by --exclude-file"` (`verdict_label = "keep (excluded by --exclude-file)"`, `size_bytes = 0`, `action.kind = "report"`), so they can never be candidates and `apply` never touches them. Items other providers produce under an excluded path are demoted to the same keep entry.
 

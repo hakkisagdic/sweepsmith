@@ -126,12 +126,21 @@ def add_exclude_argument(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def exclude_from_args(args: argparse.Namespace, home: Path) -> ExcludeList | None:
-    """Load the exclude list named on the command line, or None.
+def exclude_from_args(
+    args: argparse.Namespace,
+    home: Path,
+    machine: object | None = None,
+) -> ExcludeList | None:
+    """Load the exclude list named on the command line, else the machine default.
 
-    Raises ExcludeFileError when the file cannot be read.
+    The flag overrides the ``exclude_file`` key of machine.toml. Raises
+    ExcludeFileError when the chosen file cannot be read (never silent).
     """
     path = getattr(args, "exclude_file", None)
+    if not path and machine is not None:
+        configured = getattr(machine, "exclude_file", None)
+        if configured:
+            path = os.fspath(configured)
     if not path:
         return None
     return load_exclude_file(path, home=home)

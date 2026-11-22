@@ -201,7 +201,7 @@ def run_plan(args: argparse.Namespace) -> int:
     inuse = InUseChecker(runner, home=home, roots=roots)
     now = time.time()
     try:
-        exclude = exclude_from_args(args, home)
+        exclude = exclude_from_args(args, home, machine)
     except ExcludeFileError as exc:
         return report_exclude_error(exc)
     ctx = ScanContext(

@@ -93,7 +93,7 @@ def run_apply(args: argparse.Namespace) -> int:
     runner = Runner()
     inuse = InUseChecker(runner, home=home, roots=roots)
     try:
-        exclude = exclude_from_args(args, home)
+        exclude = exclude_from_args(args, home, machine)
     except ExcludeFileError as exc:
         return report_exclude_error(exc)
     ctx = ScanContext(
