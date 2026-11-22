@@ -1,0 +1,33 @@
+# Changelog
+
+## 0.1.0 - 2026-11-22
+
+First release.
+
+### Added
+
+- Read-only scanners for the filesystem, git repositories, Docker, local models and running processes, with text and JSON reports.
+- Default rule pack covering dependency folders, build outputs and tool caches (pytest, mypy, ruff, Next.js, Turbo, Terraform, .NET bin/obj and more).
+- Activity tiers (hot, warm, cool, cold) and a `git_ignored` proof so recently used repositories keep their build outputs.
+- `plan` command that lists what could be reclaimed without touching anything.
+- `review` command for read-only inspection of untracked files in repositories.
+- `apply` command that moves candidates to a quarantine with a manifest and a lockfile, plus `restore` and a gated `purge` (off unless `purge_enabled` is set).
+- `stop-process` command that stops an explicitly named PID only.
+- `--exclude-file` and a `machine.toml` default exclude list, honoured by scan, apply and purge.
+- Scan controls: `--jobs`, `--budget-seconds`, `--fail-on-partial` and `--fail-over-gb`, with per-provider timings in the report.
+- Per-owner totals and a report-only totals line in scan reports.
+- Machine config keys `warm_days`, `idle_days`, `review_skip` and `purge_enabled`.
+
+### Changed
+
+- Scan providers run concurrently, and the models, git and filesystem providers are faster.
+- Explicit dot-folder roots are allowed while sensitive paths stay protected.
+- The in-use check uses a fixed allowlist of read-only `ps`, `launchctl`, `lsof` and git commands.
+
+### Fixed
+
+- Malformed plists are skipped and a failing provider is recorded as a warning instead of aborting the scan.
+- Excluded paths now match across case differences, `/private` aliases and symlinks.
+- The git-ignore root is found above the scan roots.
+- `generated_at` in plans is formatted as ISO 8601 UTC.
+- Test suite no longer flakes under load, and the documented `discover` command works on Python 3.12 to 3.15.
