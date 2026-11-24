@@ -517,7 +517,13 @@ def _compile_glob_pattern(pattern: str) -> re.Pattern[str]:
     norm_pat = pattern.replace("\\", "/").strip("/")
     if not norm_pat:
         return re.compile(r"^$")
-    segments = [seg for seg in norm_pat.split("/") if seg]
+    segments: list[str] = []
+    for seg in norm_pat.split("/"):
+        if not seg:
+            continue
+        if seg == "**" and segments and segments[-1] == "**":
+            continue
+        segments.append(seg)
     regex_parts: list[str] = ["^"]
     idx = 0
     while idx < len(segments):
@@ -528,8 +534,10 @@ def _compile_glob_pattern(pattern: str) -> re.Pattern[str]:
                     regex_parts.append(r".*")
                 else:
                     regex_parts.append(r"(?:/.*)?")
-            else:
+            elif idx == 0:
                 regex_parts.append(r"(?:.+/)?")
+            else:
+                regex_parts.append(r"/(?:[^/]+/)*")
         else:
             if idx > 0 and segments[idx - 1] != "**":
                 regex_parts.append("/")
