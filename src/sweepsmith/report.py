@@ -234,16 +234,18 @@ def build_report(
 
 
 def format_bytes(size_bytes: int) -> str:
-    """Format byte count using binary IEC units (B, KiB, MiB, GiB)."""
-    if size_bytes < 1024:
-        return f"{size_bytes} B"
+    """Format byte count using binary IEC units (B, KiB, MiB, GiB, TiB)."""
+    sign = "-" if size_bytes < 0 else ""
+    magnitude = abs(size_bytes)
+    if magnitude < 1024:
+        return f"{sign}{magnitude} B"
     units = ("KiB", "MiB", "GiB", "TiB")
-    value = float(size_bytes)
+    value = float(magnitude)
     for unit in units:
         value /= 1024.0
-        if value < 1024.0 or unit == units[-1]:
-            return f"{value:.2f} {unit}"
-    return f"{size_bytes} B"
+        if round(value, 2) < 1024.0 or unit == units[-1]:
+            return f"{sign}{value:.2f} {unit}"
+    return f"{sign}{magnitude} B"
 
 
 def format_json(report: ScanReport, *, indent: int = 2) -> str:
