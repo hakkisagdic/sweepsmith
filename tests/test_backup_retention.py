@@ -250,8 +250,15 @@ class TestBackupRetention(helpers.SandboxTestCase):
         ig_old = self._file("ignored/i.bak.1", 30)
         items, _ = self._scan()
         self.assertEqual(self._candidates(items), {str(ig_old)})
+        self.assertIn(str(tracked_new), items)
+        # Retention runs before git_ignored in evaluate_fs_candidate, so the newest copy is kept by retention.
+        self.assertEqual(items[str(tracked_new)].verdict, Verdict.KEEP)
+        self.assertIn("kept by retention (newest)", items[str(tracked_new)].reason)
         self.assertEqual(items[str(tracked_old)].verdict, Verdict.KEEP)
         self.assertIn("git-ignored", items[str(tracked_old)].reason)
+        self.assertIn(str(ig_new), items)
+        self.assertEqual(items[str(ig_new)].verdict, Verdict.KEEP)
+        self.assertIn("kept by retention (newest)", items[str(ig_new)].reason)
 
     def test_default_rules_unchanged_and_keep_validation(self) -> None:
         res = resolve_rules("backup-retention")
