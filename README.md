@@ -98,6 +98,24 @@ factory_artifact_roots = ["<factory state folder>/runs"]
 
 Without it the run-artifact rule yields no candidates and scan prints a warning saying so. An item with an open file is kept. A broken or unknown `--rules` value exits with status 2.
 
+## Yedek saklama (backup retention)
+
+An optional pack reports backup copies beyond a retention policy. It only reports: no delete action exists, and moving files is up to the caller.
+
+```
+sweepsmith scan --rules backup-retention
+```
+
+Rules can carry an optional `keep` field: `keep = { group = "source", newest = 1, daily = 0, weekly = 0, verify = "none|sqlite|gzip" }`. Copies are grouped per source file (same folder, file name without `.bak`, `.bak-*`, `.bak.*`, `.orig` and `-YYYYMMDD[-HHMMSS]`). In each group the newest `newest` copies are always kept, plus the newest copy of each of the last `daily` days and `weekly` ISO weeks (UTC). The rest are candidates, still subject to `min_age_days`. A group whose source cannot be derived, or in which no kept copy passes `verify` (sqlite: read-only `PRAGMA integrity_check`; gzip: full read of the stream), yields no candidates. Files tracked or not ignored by git, and files in worktrees, are never candidates.
+
+The pack has two rules: `bak-files` (newest copy per source, older than 14 days) and `db-dumps` (`*.db`, `*.sql.gz`, `*.dump`; 7 daily and 4 weekly copies, verified). `.dump` files have no verifier and so are never candidates. The pack has no roots; set them in `machine.toml` (inside the scan roots). Without `backup_roots` the rules yield no candidates and scan prints a warning saying so:
+
+```toml
+roots = ["<backup parent folder>"]
+backup_roots = ["<backup parent folder>/backups"]
+backup_exclude = ["<backup parent folder>/backups/do-not-touch"]
+```
+
 ## Running the tests
 
 ```bash

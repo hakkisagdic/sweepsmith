@@ -25,8 +25,11 @@ ALLOWED_RULE_KEYS = frozenset(
         "action",
         "rebuild",
         "roots_from",
+        "keep",
     }
 )
+ALLOWED_KEEP_KEYS = frozenset({"group", "newest", "daily", "weekly", "verify"})
+ALLOWED_VERIFY_MODES = frozenset({"none", "sqlite", "gzip"})
 ALLOWED_FIND_KEYS = frozenset({"name", "subpath", "type", "beside", "kind"})
 ALLOWED_PROVIDERS = frozenset({"fs", "git", "docker", "models", "mole"})
 ALLOWED_ENTRY_TYPES = frozenset({"dir", "file", "any"})
@@ -35,7 +38,7 @@ ALLOWED_PROOFS = frozenset(
 )
 ALLOWED_TIERS = frozenset({"cache", "build-other-config", "deps-build"})
 ALLOWED_KINDS = frozenset({"deps", "build", "caches", "temp", "scratch", "logs", "other"})
-ALLOWED_ROOTS_FROM = frozenset({"factory_artifact_roots"})
+ALLOWED_ROOTS_FROM = frozenset({"factory_artifact_roots", "backup_roots"})
 DEFAULT_PROOFS: tuple[str, ...] = ("not_open", "not_symlink", "inside_root")
 
 
@@ -48,6 +51,17 @@ class FindSpec:
     entry_type: str = "dir"
     beside: tuple[str, ...] = ()
     kind: str | None = None
+
+
+@dataclass(frozen=True)
+class KeepSpec:
+    """Retention policy: per source-file group, keep the newest/daily/weekly copies."""
+
+    group: str = "source"
+    newest: int = 1
+    daily: int = 0
+    weekly: int = 0
+    verify: tuple[str, ...] = ("none",)
 
 
 @dataclass(frozen=True)
@@ -65,6 +79,7 @@ class Rule:
     rebuild: str = ""
     tier: str | None = None
     roots_from: str | None = None
+    keep: KeepSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -186,6 +201,41 @@ def _parse_action(raw_action: Any) -> ActionSpec:
     raise ValueError("action must be 'delete', 'quarantine', 'report', or a command list")
 
 
+def _parse_keep(raw_keep: Any) -> KeepSpec:
+    if not isinstance(raw_keep, dict):
+        raise ValueError("'keep' must be a table")
+    unknown = sorted(set(raw_keep.keys()) - ALLOWED_KEEP_KEYS)
+    if unknown:
+        raise ValueError(f"unknown field(s) in 'keep': {', '.join(unknown)}")
+    group = raw_keep.get("group", "source")
+    if group != "source":
+        raise ValueError(f"keep.group must be 'source', got {group!r}")
+    counts: dict[str, int] = {}
+    for key, default in (("newest", 1), ("daily", 0), ("weekly", 0)):
+        value = raw_keep.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"keep.{key} must be a non-negative integer")
+        counts[key] = value
+    if counts["newest"] < 1:
+        raise ValueError("keep.newest must be >= 1")
+    raw_verify = raw_keep.get("verify", "none")
+    if not isinstance(raw_verify, str) or not raw_verify:
+        raise ValueError("keep.verify must be a string such as 'none', 'sqlite', 'gzip' or 'sqlite|gzip'")
+    modes = tuple(part.strip() for part in raw_verify.split("|"))
+    bad = [m for m in modes if m not in ALLOWED_VERIFY_MODES]
+    if bad or ("none" in modes and len(modes) > 1):
+        raise ValueError(
+            f"keep.verify must be 'none' or a '|' list of sqlite/gzip, got {raw_verify!r}"
+        )
+    return KeepSpec(
+        group=group,
+        newest=counts["newest"],
+        daily=counts["daily"],
+        weekly=counts["weekly"],
+        verify=modes,
+    )
+
+
 def _parse_rule(raw_rule: Any, *, index: int, seen_ids: set[str]) -> Rule:
     if not isinstance(raw_rule, dict):
         raise ValueError(f"rule[{index}] must be a table")
@@ -276,6 +326,19 @@ def _parse_rule(raw_rule: Any, *, index: int, seen_ids: set[str]) -> Rule:
             )
         roots_from = raw_roots_from
 
+    keep: KeepSpec | None = None
+    if "keep" in raw_rule:
+        try:
+            keep = _parse_keep(raw_rule["keep"])
+        except ValueError as exc:
+            raise ValueError(f"rule {rule_id!r}: {exc}") from exc
+        if action.kind != ActionKind.REPORT:
+            raise ValueError(
+                f"rule {rule_id!r}: rules with 'keep' only support action = \"report\""
+            )
+        if find_spec.entry_type != "file":
+            raise ValueError(f"rule {rule_id!r}: rules with 'keep' need find.type = \"file\"")
+
     seen_ids.add(rule_id)
     return Rule(
         id=rule_id,
@@ -289,6 +352,7 @@ def _parse_rule(raw_rule: Any, *, index: int, seen_ids: set[str]) -> Rule:
         rebuild=rebuild,
         tier=tier,
         roots_from=roots_from,
+        keep=keep,
     )
 
 
@@ -383,7 +447,10 @@ __all__ = [
     "ALLOWED_RULE_KEYS",
     "ALLOWED_TIERS",
     "DEFAULT_PROOFS",
+    "ALLOWED_KEEP_KEYS",
+    "ALLOWED_VERIFY_MODES",
     "FindSpec",
+    "KeepSpec",
     "Rule",
     "RuleLoadResult",
     "load_default_rules",

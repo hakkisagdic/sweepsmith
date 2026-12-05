@@ -512,6 +512,9 @@ def evaluate_fs_candidate(
     is_symlink_entry: bool | None = None,
     markers_ok: bool = True,
     tier: str | None = None,
+    force_keep_reason: str | None = None,
+    report_candidate: bool = False,
+    candidate_reason: str = "stale and unused",
 ) -> Item:
     """Apply safety proofs, unsure fail-closed checks, repo keeps, and thresholds."""
     path_str = os.fspath(path)
@@ -550,6 +553,9 @@ def evaluate_fs_candidate(
             tier=tier,
             activity_days=activity_days,
         )
+
+    if force_keep_reason is not None:
+        return make_keep(force_keep_reason)
 
     extra_protected = getattr(ctx.machine, "protected", ())
     mc_path = getattr(ctx, "machine_config_path", None)
@@ -669,7 +675,7 @@ def evaluate_fs_candidate(
     if cls in (Cls.FOREIGN, Cls.UNKNOWN):
         return make_keep(f"{cls} item is report only")
 
-    if action.kind == ActionKind.REPORT:
+    if action.kind == ActionKind.REPORT and not report_candidate:
         return make_keep("report only")
 
     matched_report_only = match_report_only(
@@ -690,7 +696,7 @@ def evaluate_fs_candidate(
         owner=owner,
         cls=cls,
         verdict=Verdict.CANDIDATE,
-        reason="stale and unused",
+        reason=candidate_reason,
         action=action,
         undo=undo,
         rule_id=rule_id,

@@ -1,0 +1,33 @@
+# Optional pack: report backup copies beyond a retention policy. Select it with
+# `--rules backup-retention`. It only reports; it never deletes or moves anything.
+#
+# There are no roots in this pack. Set `backup_roots` (and optionally `backup_exclude`)
+# in machine.toml; without `backup_roots` the rules produce no candidates and scan says so.
+#
+# Copies are grouped per source file (same folder, name without the backup suffix:
+# .bak, .bak-*, .bak.*, .orig and -YYYYMMDD[-HHMMSS]). A group whose kept copies
+# fail the integrity check, or whose source cannot be derived, yields no candidates.
+# Files tracked by git (or not ignored) and files inside worktrees are never candidates.
+
+[[rule]]
+id = "bak-files"
+provider = "fs"
+find = { name = ["*.bak", "*.bak-*", "*.bak.*", "*.orig"], type = "file", kind = "other" }
+roots_from = "backup_roots"
+class = "authored"
+prove = ["not_open", "not_symlink", "inside_root", "git_ignored"]
+min_age_days = 14
+keep = { group = "source", newest = 1, daily = 0, weekly = 0, verify = "none" }
+action = "report"
+rebuild = "keep the newest copy per source"
+
+[[rule]]
+id = "db-dumps"
+provider = "fs"
+find = { name = ["*.db", "*.sql.gz", "*.dump"], type = "file", kind = "other" }
+roots_from = "backup_roots"
+class = "authored"
+prove = ["not_open", "not_symlink", "inside_root", "git_ignored"]
+keep = { group = "source", newest = 1, daily = 7, weekly = 4, verify = "sqlite|gzip" }
+action = "report"
+rebuild = "keep 7 daily and 4 weekly copies per source"

@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import fnmatch
+import gzip
 import os
+import re
+import sqlite3
 import time
+from datetime import datetime, timezone
+from urllib.parse import quote
 from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -28,7 +33,7 @@ from sweepsmith.model import (
     Verdict,
     make_item_id,
 )
-from sweepsmith.rules import Rule
+from sweepsmith.rules import KeepSpec, Rule
 
 DU_BATCH_SIZE = 50
 _MAX_NOT_SCANNED_WARNING_PATHS = 5
@@ -54,6 +59,8 @@ class _PendingCandidate:
     repo_rel_path: str | None
     markers_ok: bool = True
     tier: str | None = None
+    keep: KeepSpec | None = None
+    size_hint: int | None = None
 
 
 def _measure_du_bytes(path: Path, ctx: ScanContext) -> tuple[int | None, str | None]:
@@ -282,46 +289,203 @@ def _match_name_rule(
     return None
 
 
-def _factory_roots_norm(ctx: ScanContext) -> set[str]:
-    return {
-        normalize_fs_path(p) for p in getattr(ctx.machine, "factory_artifact_roots", ())
-    }
+_ROOTS_SETTINGS = {
+    "factory_artifact_roots": "direct",
+    "backup_roots": "tree",
+}
+
+
+def _norm_set(paths: Iterable[Path]) -> set[str]:
+    return {normalize_fs_path(p) for p in paths}
+
+
+def _is_under(norm_path: str, norm_bases: Iterable[str]) -> bool:
+    for base in norm_bases:
+        if norm_path == base or norm_path.startswith(base.rstrip(os.sep) + os.sep):
+            return True
+    return False
 
 
 def _scope_rules(rules: list[Rule], current_dir: Path, ctx: ScanContext) -> list[Rule]:
-    """Keep rules with ``roots_from`` only when scanning directly inside a configured root."""
+    """Keep ``roots_from`` rules only where their machine setting allows them.
+
+    ``factory_artifact_roots`` rules apply directly inside a configured root;
+    ``backup_roots`` rules apply anywhere below a root and never below ``backup_exclude``.
+    """
     if not any(r.roots_from for r in rules):
         return rules
-    roots = _factory_roots_norm(ctx)
-    here_ok = normalize_fs_path(current_dir) in roots
-    return [r for r in rules if not r.roots_from or here_ok]
-
-
-def _warn_factory_roots(fs_rules: list[Rule], ctx: ScanContext) -> None:
-    scoped = [r for r in fs_rules if r.roots_from]
-    if not scoped:
-        return
-    ids = ", ".join(r.id for r in scoped)
-    configured = tuple(getattr(ctx.machine, "factory_artifact_roots", ()))
-    if not configured:
-        ctx.warnings.append(
-            f"rule(s) {ids} need 'factory_artifact_roots' in machine.toml (no default): "
-            "not set, so they produce no candidates"
-        )
-        return
-    for root in configured:
-        norm = normalize_fs_path(root)
-        inside = False
-        for scan_root in ctx.roots:
-            base = normalize_fs_path(scan_root)
-            if norm == base or norm.startswith(base.rstrip(os.sep) + os.sep):
-                inside = True
-                break
-        if not inside:
-            ctx.warnings.append(
-                f"factory_artifact_roots entry {root} is not inside any scan root; "
-                f"rule(s) {ids} will not match there"
+    here = normalize_fs_path(current_dir)
+    verdicts: dict[str, bool] = {}
+    for setting, mode in _ROOTS_SETTINGS.items():
+        roots = _norm_set(getattr(ctx.machine, setting, ()))
+        if mode == "direct":
+            ok = here in roots
+        else:
+            ok = _is_under(here, roots) and not _is_under(
+                here, _norm_set(getattr(ctx.machine, "backup_exclude", ()))
             )
+        verdicts[setting] = ok
+    return [r for r in rules if not r.roots_from or verdicts.get(r.roots_from, False)]
+
+
+def _warn_scoped_roots(fs_rules: list[Rule], ctx: ScanContext) -> None:
+    for setting in _ROOTS_SETTINGS:
+        scoped = [r for r in fs_rules if r.roots_from == setting]
+        if not scoped:
+            continue
+        ids = ", ".join(r.id for r in scoped)
+        configured = tuple(getattr(ctx.machine, setting, ()))
+        if not configured:
+            ctx.warnings.append(
+                f"rule(s) {ids} need '{setting}' in machine.toml (no default): "
+                "not set, so they produce no candidates"
+            )
+            continue
+        for root in configured:
+            norm = normalize_fs_path(root)
+            if not any(_is_under(norm, [normalize_fs_path(r)]) for r in ctx.roots):
+                ctx.warnings.append(
+                    f"{setting} entry {root} is not inside any scan root; "
+                    f"rule(s) {ids} will not match there"
+                )
+
+
+# --- backup retention (rules with `keep`) -----------------------------------------------
+
+_DATE_STAMP = r"-\d{8}(?:-\d{6})?"
+_BAK_RE = re.compile(r"^(?P<base>.+?)\.bak(?:[-.].*)?$")
+_STAMP_TAIL_RE = re.compile(_DATE_STAMP + r"$")
+_KNOWN_EXTS = (".sql.gz", ".sqlite3", ".sqlite", ".dump", ".sql", ".db", ".gz")
+
+
+def _strip_date_stamp(name: str) -> str | None:
+    """Remove a trailing or pre-extension ``-YYYYMMDD[-HHMMSS]``; None if absent."""
+    m = _STAMP_TAIL_RE.search(name)
+    if m and m.start() > 0:
+        return name[: m.start()]
+    for ext in _KNOWN_EXTS:
+        if name.endswith(ext):
+            stem = name[: -len(ext)]
+            m = _STAMP_TAIL_RE.search(stem)
+            if m and m.start() > 0:
+                return stem[: m.start()] + ext
+    return None
+
+
+def backup_source_name(name: str) -> str | None:
+    """Return the source file name a backup copy belongs to, or None when unknown."""
+    base: str | None = None
+    m = _BAK_RE.match(name)
+    if m:
+        base = m.group("base")
+    elif name.endswith(".orig") and len(name) > len(".orig"):
+        base = name[: -len(".orig")]
+    if base is not None:
+        return _strip_date_stamp(base) or base
+    return _strip_date_stamp(name)
+
+
+def _verify_mode_for(name: str, modes: tuple[str, ...]) -> str | None:
+    lower = name.lower()
+    if modes == ("none",):
+        return "none"
+    if len(modes) == 1:
+        return modes[0]
+    if "sqlite" in modes and lower.endswith((".db", ".sqlite", ".sqlite3")):
+        return "sqlite"
+    if "gzip" in modes and lower.endswith(".gz"):
+        return "gzip"
+    return None
+
+
+def _verify_copy(path: Path, mode: str) -> bool:
+    """Read-only integrity check of one backup copy."""
+    try:
+        if mode == "none":
+            return True
+        if mode == "sqlite":
+            uri = f"file:{quote(os.fspath(path))}?mode=ro"
+            conn = sqlite3.connect(uri, uri=True, timeout=1.0)
+            try:
+                rows = conn.execute("PRAGMA integrity_check").fetchall()
+            finally:
+                conn.close()
+            return rows == [("ok",)]
+        if mode == "gzip":
+            with gzip.open(path, "rb") as fh:
+                while fh.read(1 << 20):
+                    pass
+            return True
+    except (OSError, EOFError, sqlite3.Error, ValueError):
+        return False
+    return False
+
+
+def _kept_by_policy(
+    members: list[tuple[int, float]], keep: KeepSpec, pending: list[_PendingCandidate]
+) -> dict[int, str]:
+    """Pick copies to retain. ``members`` are (pending index, mtime)."""
+    ordered = sorted(members, key=lambda m: (m[1], os.fspath(pending[m[0]].path)), reverse=True)
+    kept: dict[int, str] = {}
+    for idx, _ in ordered[: keep.newest]:
+        kept[idx] = "newest"
+    for label, count, key_fn in (
+        ("daily", keep.daily, lambda t: datetime.fromtimestamp(t, timezone.utc).date()),
+        (
+            "weekly",
+            keep.weekly,
+            lambda t: datetime.fromtimestamp(t, timezone.utc).isocalendar()[:2],
+        ),
+    ):
+        if count <= 0:
+            continue
+        seen: list[object] = []
+        for idx, mtime in ordered:
+            bucket = key_fn(mtime)
+            if bucket in seen:
+                continue
+            if len(seen) >= count:
+                break
+            seen.append(bucket)
+            kept.setdefault(idx, label)
+    return kept
+
+
+def _apply_retention(pending: list[_PendingCandidate], ctx: ScanContext) -> dict[int, str]:
+    """Group `keep` candidates by source and return pending index -> forced keep reason."""
+    groups: dict[tuple[str, str, int], list[tuple[int, float]]] = {}
+    forced: dict[int, str] = {}
+    for idx, cand in enumerate(pending):
+        if cand.keep is None:
+            continue
+        source = backup_source_name(cand.path.name)
+        if source is None:
+            forced[idx] = "unsure: backup source unknown"
+            continue
+        key = (os.fspath(cand.path.parent), source, id(cand.keep))
+        groups.setdefault(key, []).append((idx, cand.item_mtime))
+
+    for (_, source, _), members in groups.items():
+        keep = pending[members[0][0]].keep
+        assert keep is not None
+        kept = _kept_by_policy(members, keep, pending)
+        ordered_kept = sorted(kept, key=lambda i: pending[i].item_mtime, reverse=True)
+        verified = False
+        for idx in ordered_kept:
+            path = pending[idx].path
+            mode = _verify_mode_for(path.name, keep.verify)
+            if mode is not None and _verify_copy(path, mode):
+                verified = True
+                break
+        for idx, _ in members:
+            if not verified:
+                forced[idx] = (
+                    f"unsure: no verified copy in group {source!r} "
+                    f"(verify={'|'.join(keep.verify)})"
+                )
+            elif idx in kept:
+                forced[idx] = f"kept by retention ({kept[idx]})"
+    return forced
 
 
 def _device_of(path: Path) -> int | None:
@@ -343,7 +507,7 @@ class FsProvider:
         fs_rules = [r for r in ctx.rules if isinstance(r, Rule) and r.provider == "fs"]
         subpath_rules = [r for r in fs_rules if r.find.subpaths]
         name_rules = [r for r in fs_rules if r.find.names]
-        _warn_factory_roots(fs_rules, ctx)
+        _warn_scoped_roots(fs_rules, ctx)
         seen_paths: set[str] = set()
         items: list[Item] = []
         pending: list[_PendingCandidate] = []
@@ -410,16 +574,28 @@ class FsProvider:
                 f"{preview}{suffix}"
             )
 
+        forced = _apply_retention(pending, ctx)
         sizes = _size_candidates(
-            pending,
+            [c for c in pending if c.size_hint is None],
             ctx,
             batch_size=self._batch_size,
             serial=self._serial,
         )
-        for cand in pending:
-            size_bytes, size_err = sizes.get(
-                os.fspath(cand.path), (None, "size unknown")
-            )
+        for idx, cand in enumerate(pending):
+            if cand.size_hint is not None:
+                size_bytes, size_err = cand.size_hint, None
+            else:
+                size_bytes, size_err = sizes.get(
+                    os.fspath(cand.path), (None, "size unknown")
+                )
+            force_reason = forced.get(idx)
+            if (
+                cand.keep is not None
+                and force_reason is None
+                and (ctx.now - cand.item_mtime) / 86400.0 < cand.min_age_days
+            ):
+                age = max(0.0, (ctx.now - cand.item_mtime) / 86400.0)
+                force_reason = f"recent ({age:.1f}d < {cand.min_age_days:g}d)"
             items.append(
                 evaluate_fs_candidate(
                     path=cand.path,
@@ -442,6 +618,11 @@ class FsProvider:
                     is_symlink_entry=False,
                     markers_ok=cand.markers_ok,
                     tier=cand.tier,
+                    force_keep_reason=force_reason,
+                    report_candidate=cand.keep is not None,
+                    candidate_reason=(
+                        "backup beyond retention" if cand.keep is not None else "stale and unused"
+                    ),
                 )
             )
 
@@ -727,6 +908,8 @@ class FsProvider:
                         repo_rel_path=repo_rel,
                         markers_ok=markers_ok,
                         tier=rule.tier,
+                        keep=rule.keep,
+                        size_hint=lstat.st_size if rule.keep is not None else None,
                     )
                 )
                 continue

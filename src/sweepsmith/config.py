@@ -35,6 +35,8 @@ ALLOWED_MACHINE_KEYS = frozenset(
         "purge_enabled",
         "exclude_file",
         "factory_artifact_roots",
+        "backup_roots",
+        "backup_exclude",
     }
 )
 ALLOWED_REPO_KEYS = frozenset({"keep", "outputs", "tmp_prefix", "owner"})
@@ -61,6 +63,8 @@ class MachineConfig:
     purge_enabled: bool = False
     exclude_file: Path | None = None
     factory_artifact_roots: tuple[Path, ...] = ()
+    backup_roots: tuple[Path, ...] = ()
+    backup_exclude: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -182,6 +186,21 @@ def load_machine_config(
         data.get("factory_artifact_roots"),
         base_home=base_home,
         field_name="factory_artifact_roots",
+        cfg_path=cfg_path,
+        warnings=warnings,
+    )
+
+    backup_roots = _parse_path_list(
+        data.get("backup_roots"),
+        base_home=base_home,
+        field_name="backup_roots",
+        cfg_path=cfg_path,
+        warnings=warnings,
+    )
+    backup_exclude = _parse_path_list(
+        data.get("backup_exclude"),
+        base_home=base_home,
+        field_name="backup_exclude",
         cfg_path=cfg_path,
         warnings=warnings,
     )
@@ -327,6 +346,8 @@ def load_machine_config(
         purge_enabled=purge_enabled,
         exclude_file=exclude_file,
         factory_artifact_roots=factory_artifact_roots,
+        backup_roots=backup_roots,
+        backup_exclude=backup_exclude,
     )
 
 

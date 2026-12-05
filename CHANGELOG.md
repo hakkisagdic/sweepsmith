@@ -4,6 +4,7 @@
 
 ### Added
 
+- Optional `backup-retention` rule pack (`--rules backup-retention`) and a rule `keep` field: per source file keep the newest, daily and weekly copies, verify sqlite/gzip copies, report only. New machine settings `backup_roots` and `backup_exclude`.
 - Optional `agent-factory` rule pack, selected with `--rules agent-factory` (test-framework temp folders, old agent run folders under `factory_artifact_roots`).
 - `--rules` on `scan`, `plan` and `apply` accepts a bundled pack name or a file path; an invalid value exits with 2.
 - `factory_artifact_roots` machine setting (no default) and a `roots_from` rule key.
