@@ -29,7 +29,8 @@ from sweepsmith.run import Runner
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PACK = REPO_ROOT / "src" / "sweepsmith" / "rules" / "backup-retention.toml"
-FIXTURES = Path(__file__).resolve().parent / "fixtures" / "backup_retention"
+# Bytes of a backup that is not a database. Kept inline: a tracked *.db file trips name-based secret guards.
+CORRUPT_DB_BYTES = b"this is not a sqlite database\n"
 # 2026-06-15 12:00:00 UTC (a Monday); noon keeps day buckets stable.
 FIXED_NOW = 1781524800.0
 DAY = 86400.0
@@ -171,7 +172,7 @@ class TestBackupRetention(helpers.SandboxTestCase):
 
     # K3
     def test_k3_unverified_group_yields_no_candidates(self) -> None:
-        bad = (FIXTURES / "corrupt.db").read_bytes()
+        bad = CORRUPT_DB_BYTES
         paths = []
         for n, age in enumerate((0, 1, 20, 30)):
             paths.append(self._file(f"app-2026010{n + 1}.db", age, data=bad))
@@ -182,7 +183,7 @@ class TestBackupRetention(helpers.SandboxTestCase):
             self.assertIn("no verified copy", items[str(p)].reason)
 
     def test_verified_older_copy_does_not_rescue_unverified_kept_copy(self) -> None:
-        bad = (FIXTURES / "corrupt.db").read_bytes()
+        bad = CORRUPT_DB_BYTES
         self._file("app-20260101.db", 0, data=bad)  # newest, corrupt
         old_good = self._sqlite("app-20250101.db", 90)
         items, _ = self._scan()
