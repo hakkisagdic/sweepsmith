@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Optional `agent-factory` rule pack, selected with `--rules agent-factory` (test-framework temp folders, old agent run folders under `factory_artifact_roots`).
+- `--rules` on `scan`, `plan` and `apply` accepts a bundled pack name or a file path; an invalid value exits with 2.
+- `factory_artifact_roots` machine setting (no default) and a `roots_from` rule key.
+
 ## 0.1.0 - 2026-11-22
 
 First release.

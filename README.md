@@ -73,6 +73,31 @@ PYTHONPATH=src python3 -m sweepsmith purge --older-than-hours 48 --i-know-purge-
 
 See [docs/REPORT.md](docs/REPORT.md) for the full JSON report, plan, manifest, and ledger schemas.
 
+## Agent factory use
+
+An optional rule pack recognises leftovers of agent factories. It is never loaded by default; select it by name (a bare name without a path separator or `.toml` resolves to a bundled pack, anything else is a file path):
+
+```
+sweepsmith scan --rules agent-factory
+sweepsmith plan --rules agent-factory
+sweepsmith apply --rules agent-factory --plan plan.json
+```
+
+The pack has three rules:
+
+- Test-framework temp folders (`pytest-of-*`, `vitest-*`, `jest_*`): `regenerable`, at least 2 days old, nothing open inside.
+- Agent run artifacts: folders directly inside the roots listed in `factory_artifact_roots` that are at least 14 days old. Class `authored`, action `quarantine` (reversible with `restore`).
+- Worktrees of merged branches have no rule here: the git provider already judges them (merged, pushed, clean, 24 h evidence) and reports them itself.
+
+`factory_artifact_roots` has no default. Set it in `machine.toml`; the roots must lie inside the scan roots:
+
+```toml
+roots = ["<factory state folder>"]
+factory_artifact_roots = ["<factory state folder>/runs"]
+```
+
+Without it the run-artifact rule yields no candidates and scan prints a warning saying so. An item with an open file is kept. A broken or unknown `--rules` value exits with status 2.
+
 ## Running the tests
 
 ```bash

@@ -1,0 +1,39 @@
+# Optional pack for leftovers of agent factories. Select it with `--rules agent-factory`.
+#
+# Run-artifact folders are only matched directly inside the roots listed in
+# `factory_artifact_roots` (machine.toml). There is no default: without that setting the
+# run-artifact rule produces no candidates and scan warns about it.
+#
+# Merged-branch worktrees are not handled here: the git provider already judges them
+# (merged, pushed, clean, 24 h evidence) and reports them on its own.
+
+[[rule]]
+id = "factory-pytest-temp"
+provider = "fs"
+find = { name = "pytest-of-*", type = "dir", kind = "temp" }
+class = "regenerable"
+prove = ["not_open", "not_symlink", "inside_root"]
+min_age_days = 2
+action = "delete"
+rebuild = "rerun the test suite"
+
+[[rule]]
+id = "factory-vitest-temp"
+provider = "fs"
+find = { name = ["vitest-*", "jest_*"], type = "dir", kind = "temp" }
+class = "regenerable"
+prove = ["not_open", "not_symlink", "inside_root"]
+min_age_days = 2
+action = "delete"
+rebuild = "rerun the test suite"
+
+[[rule]]
+id = "factory-run-artifacts"
+provider = "fs"
+find = { name = "*", type = "dir", kind = "scratch" }
+roots_from = "factory_artifact_roots"
+class = "authored"
+prove = ["not_open", "not_symlink", "inside_root"]
+min_age_days = 14
+action = "quarantine"
+rebuild = "restore from quarantine"

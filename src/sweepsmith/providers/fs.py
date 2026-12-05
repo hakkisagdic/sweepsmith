@@ -282,6 +282,48 @@ def _match_name_rule(
     return None
 
 
+def _factory_roots_norm(ctx: ScanContext) -> set[str]:
+    return {
+        normalize_fs_path(p) for p in getattr(ctx.machine, "factory_artifact_roots", ())
+    }
+
+
+def _scope_rules(rules: list[Rule], current_dir: Path, ctx: ScanContext) -> list[Rule]:
+    """Keep rules with ``roots_from`` only when scanning directly inside a configured root."""
+    if not any(r.roots_from for r in rules):
+        return rules
+    roots = _factory_roots_norm(ctx)
+    here_ok = normalize_fs_path(current_dir) in roots
+    return [r for r in rules if not r.roots_from or here_ok]
+
+
+def _warn_factory_roots(fs_rules: list[Rule], ctx: ScanContext) -> None:
+    scoped = [r for r in fs_rules if r.roots_from]
+    if not scoped:
+        return
+    ids = ", ".join(r.id for r in scoped)
+    configured = tuple(getattr(ctx.machine, "factory_artifact_roots", ()))
+    if not configured:
+        ctx.warnings.append(
+            f"rule(s) {ids} need 'factory_artifact_roots' in machine.toml (no default): "
+            "not set, so they produce no candidates"
+        )
+        return
+    for root in configured:
+        norm = normalize_fs_path(root)
+        inside = False
+        for scan_root in ctx.roots:
+            base = normalize_fs_path(scan_root)
+            if norm == base or norm.startswith(base.rstrip(os.sep) + os.sep):
+                inside = True
+                break
+        if not inside:
+            ctx.warnings.append(
+                f"factory_artifact_roots entry {root} is not inside any scan root; "
+                f"rule(s) {ids} will not match there"
+            )
+
+
 def _device_of(path: Path) -> int | None:
     try:
         return os.stat(path).st_dev
@@ -301,6 +343,7 @@ class FsProvider:
         fs_rules = [r for r in ctx.rules if isinstance(r, Rule) and r.provider == "fs"]
         subpath_rules = [r for r in fs_rules if r.find.subpaths]
         name_rules = [r for r in fs_rules if r.find.names]
+        _warn_factory_roots(fs_rules, ctx)
         seen_paths: set[str] = set()
         items: list[Item] = []
         pending: list[_PendingCandidate] = []
@@ -468,6 +511,9 @@ class FsProvider:
             roots=ctx.roots,
         ):
             return []
+
+        subpath_rules = _scope_rules(subpath_rules, current_dir, ctx)
+        name_rules = _scope_rules(name_rules, current_dir, ctx)
 
         active_repo_cfg = inherited_repo_cfg
         cfg_candidate = current_dir / ".sweepsmith.toml"

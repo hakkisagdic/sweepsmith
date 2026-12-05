@@ -24,6 +24,7 @@ ALLOWED_RULE_KEYS = frozenset(
         "min_size_mb",
         "action",
         "rebuild",
+        "roots_from",
     }
 )
 ALLOWED_FIND_KEYS = frozenset({"name", "subpath", "type", "beside", "kind"})
@@ -34,6 +35,7 @@ ALLOWED_PROOFS = frozenset(
 )
 ALLOWED_TIERS = frozenset({"cache", "build-other-config", "deps-build"})
 ALLOWED_KINDS = frozenset({"deps", "build", "caches", "temp", "scratch", "logs", "other"})
+ALLOWED_ROOTS_FROM = frozenset({"factory_artifact_roots"})
 DEFAULT_PROOFS: tuple[str, ...] = ("not_open", "not_symlink", "inside_root")
 
 
@@ -62,6 +64,7 @@ class Rule:
     action: ActionSpec
     rebuild: str = ""
     tier: str | None = None
+    roots_from: str | None = None
 
 
 @dataclass(frozen=True)
@@ -263,6 +266,16 @@ def _parse_rule(raw_rule: Any, *, index: int, seen_ids: set[str]) -> Rule:
             )
         tier = raw_tier
 
+    roots_from: str | None = None
+    if "roots_from" in raw_rule:
+        raw_roots_from = raw_rule["roots_from"]
+        if not isinstance(raw_roots_from, str) or raw_roots_from not in ALLOWED_ROOTS_FROM:
+            raise ValueError(
+                f"rule {rule_id!r}: roots_from must be one of "
+                f"{sorted(ALLOWED_ROOTS_FROM)}, got {raw_roots_from!r}"
+            )
+        roots_from = raw_roots_from
+
     seen_ids.add(rule_id)
     return Rule(
         id=rule_id,
@@ -275,6 +288,7 @@ def _parse_rule(raw_rule: Any, *, index: int, seen_ids: set[str]) -> Rule:
         action=action,
         rebuild=rebuild,
         tier=tier,
+        roots_from=roots_from,
     )
 
 
@@ -329,7 +343,38 @@ def load_default_rules() -> RuleLoadResult:
         return load_rules_file(fallback)
 
 
+def _is_bundle_name(spec: str) -> bool:
+    return bool(spec) and "/" not in spec and "\\" not in spec and not spec.endswith(".toml")
+
+
+def resolve_rules(spec: str | None) -> RuleLoadResult:
+    """Resolve a ``--rules`` value: empty -> default, bare name -> bundled pack, else a file path."""
+    if not spec:
+        return load_default_rules()
+    if not _is_bundle_name(spec):
+        return load_rules_file(Path(spec))
+    filename = f"{spec}.toml"
+    source = f"rules/{filename}"
+    if spec in (".", ".."):
+        return RuleLoadResult(rules=(), errors=(f"unknown bundled rules {spec!r}",))
+    bundled_dir = Path(__file__).resolve().parent / "rules"
+    try:
+        text = resources.files("sweepsmith.rules").joinpath(filename).read_text(encoding="utf-8")
+    except (FileNotFoundError, ModuleNotFoundError, OSError):
+        candidate = bundled_dir / filename
+        try:
+            text = candidate.read_text(encoding="utf-8")
+        except OSError:
+            return RuleLoadResult(
+                rules=(),
+                errors=(f"unknown bundled rules {spec!r} (no {source}); pass a file path ending in .toml",),
+            )
+    return load_rules_text(text, source=source)
+
+
 __all__ = [
+    "ALLOWED_ROOTS_FROM",
+    "resolve_rules",
     "ALLOWED_ENTRY_TYPES",
     "ALLOWED_FIND_KEYS",
     "ALLOWED_KINDS",

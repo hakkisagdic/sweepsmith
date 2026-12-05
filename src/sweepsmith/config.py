@@ -34,6 +34,7 @@ ALLOWED_MACHINE_KEYS = frozenset(
         "ledger_mirror",
         "purge_enabled",
         "exclude_file",
+        "factory_artifact_roots",
     }
 )
 ALLOWED_REPO_KEYS = frozenset({"keep", "outputs", "tmp_prefix", "owner"})
@@ -59,6 +60,7 @@ class MachineConfig:
     ledger_mirror: Path | None = None
     purge_enabled: bool = False
     exclude_file: Path | None = None
+    factory_artifact_roots: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -172,6 +174,14 @@ def load_machine_config(
         data.get("worktree_roots"),
         base_home=base_home,
         field_name="worktree_roots",
+        cfg_path=cfg_path,
+        warnings=warnings,
+    )
+
+    factory_artifact_roots = _parse_path_list(
+        data.get("factory_artifact_roots"),
+        base_home=base_home,
+        field_name="factory_artifact_roots",
         cfg_path=cfg_path,
         warnings=warnings,
     )
@@ -316,6 +326,7 @@ def load_machine_config(
         ledger_mirror=ledger_mirror,
         purge_enabled=purge_enabled,
         exclude_file=exclude_file,
+        factory_artifact_roots=factory_artifact_roots,
     )
 
 

@@ -29,7 +29,7 @@ from sweepsmith.quarantine import (
     format_apply_text,
     load_plan_entries,
 )
-from sweepsmith.rules import load_default_rules, load_rules_file
+from sweepsmith.rules import resolve_rules
 from sweepsmith.run import Runner
 
 COMMAND_NAME = "apply"
@@ -83,10 +83,11 @@ def run_apply(args: argparse.Namespace) -> int:
         warn_missing=bool(args.machine),
     )
 
-    if args.rules:
-        loaded_rules = load_rules_file(Path(args.rules))
-    else:
-        loaded_rules = load_default_rules()
+    loaded_rules = resolve_rules(args.rules)
+    if args.rules and loaded_rules.errors:
+        for message in loaded_rules.errors:
+            sys.stderr.write(f"{message}\n")
+        return 2
     warnings.extend(loaded_rules.errors)
 
     roots = resolve_scan_roots(args.roots, machine)
@@ -170,7 +171,7 @@ def register(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--rules",
         metavar="FILE",
-        help="Override rules TOML file instead of bundled default rules.",
+        help="Rules TOML file, or the name of a bundled pack (e.g. agent-factory), instead of the default rules.",
     )
     parser.add_argument(
         "--home",
