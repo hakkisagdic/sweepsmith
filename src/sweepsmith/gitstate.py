@@ -200,10 +200,6 @@ class WorktreeStatusResult:
     blocker_labels: tuple[str, ...]
     unsure_reason: str | None = None
 
-    @property
-    def is_clean(self) -> bool:
-        return not self.has_dirty and not self.has_untracked
-
 
 def parse_worktree_porcelain(stdout: str) -> list[RawWorktree]:
     """Parse `git worktree list --porcelain` output into RawWorktree records."""
