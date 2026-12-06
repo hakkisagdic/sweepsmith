@@ -1,22 +1,14 @@
-"""Dynamic pkgutil-based CLI subcommand discovery."""
+"""Dynamic pkgutil-based CLI subcommand discovery.
+
+Each command module exposes register(parser) and may set COMMAND_NAME and COMMAND_HELP.
+"""
 
 from __future__ import annotations
 
 import argparse
 import importlib
 import pkgutil
-from typing import Any, Callable, Protocol, runtime_checkable
-
-
-@runtime_checkable
-class CommandModule(Protocol):
-    """Interface exposed by each module under sweepsmith.commands."""
-
-    COMMAND_NAME: str
-    COMMAND_HELP: str
-
-    def register(self, parser: argparse.ArgumentParser) -> None:
-        """Configure arguments and default handler on parser."""
+from typing import Any, Callable
 
 
 def register_commands(subparsers: argparse._SubParsersAction[Any]) -> list[str]:
@@ -40,4 +32,4 @@ def register_commands(subparsers: argparse._SubParsersAction[Any]) -> list[str]:
     return registered
 
 
-__all__ = ["CommandModule", "register_commands"]
+__all__ = ["register_commands"]
