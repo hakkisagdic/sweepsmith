@@ -20,7 +20,13 @@ from sweepsmith.exclude import (
 )
 from sweepsmith.inuse import InUseChecker
 from sweepsmith.model import DEFAULT_SCAN_JOBS, ScanContext
-from sweepsmith.report import build_report, format_bytes, format_json, format_text
+from sweepsmith.report import (
+    build_report,
+    format_bytes,
+    format_json,
+    format_ndjson,
+    format_text,
+)
 from sweepsmith.rules import resolve_rules
 from sweepsmith.run import Runner
 
@@ -73,6 +79,9 @@ def _resolve_state_dir(cli_state_dir: str | None, home: Path) -> Path:
 
 def run_scan(args: argparse.Namespace) -> int:
     """Execute the scan subcommand and write text or JSON output to stdout."""
+    if args.json and getattr(args, "ndjson", False):
+        sys.stderr.write("--json and --ndjson are mutually exclusive\n")
+        return 2
     home = _resolve_home(args.home)
     state_dir = _resolve_state_dir(args.state_dir, home)
     warnings: list[str] = []
@@ -141,7 +150,12 @@ def run_scan(args: argparse.Namespace) -> int:
         snapshot_path = scans_dir / f"scan-{stamp}.json"
         snapshot_path.write_text(json_output, encoding="utf-8")
 
-    output = json_output if args.json else format_text(report)
+    if args.json:
+        output = json_output
+    elif getattr(args, "ndjson", False):
+        output = format_ndjson(report)
+    else:
+        output = format_text(report)
     sys.stdout.write(output)
 
     fail_on_partial = bool(getattr(args, "fail_on_partial", False))
@@ -177,6 +191,11 @@ def register(parser: argparse.ArgumentParser) -> None:
         "--json",
         action="store_true",
         help="Emit JSON report to stdout instead of human-readable text.",
+    )
+    parser.add_argument(
+        "--ndjson",
+        action="store_true",
+        help="Stream one JSON object per line (meta, items, summary) instead of text.",
     )
     parser.add_argument(
         "--machine",

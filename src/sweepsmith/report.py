@@ -253,6 +253,33 @@ def format_json(report: ScanReport, *, indent: int = 2) -> str:
     return json.dumps(report.to_dict(), indent=indent, sort_keys=False) + "\n"
 
 
+def format_ndjson(report: ScanReport) -> str:
+    """Render report as NDJSON: a meta line, one line per item, then a summary line."""
+    data = report.to_dict()
+    records: list[dict[str, Any]] = [
+        {
+            "type": "meta",
+            "schema_version": data["schema_version"],
+            "generated_at": data["generated_at"],
+            "roots": data["roots"],
+            "warnings": data["warnings"],
+        }
+    ]
+    records.extend({"type": "item", **item} for item in data["items"])
+    records.append(
+        {
+            "type": "summary",
+            "summary": data["summary"],
+            "totals_by_category": data["totals_by_category"],
+            "totals_by_class": data["totals_by_class"],
+        }
+    )
+    return "".join(
+        json.dumps(record, separators=(",", ":"), sort_keys=False) + "\n"
+        for record in records
+    )
+
+
 def format_text(report: ScanReport) -> str:
     """Render report as human-readable text showing totals and per-item verdicts."""
     lines: list[str] = [
@@ -353,5 +380,6 @@ __all__ = [
     "build_report",
     "format_bytes",
     "format_json",
+    "format_ndjson",
     "format_text",
 ]

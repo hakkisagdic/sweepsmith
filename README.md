@@ -38,6 +38,7 @@ Repo-bound filesystem rules in `src/sweepsmith/rules/default.toml` use `tier` an
 ```bash
 PYTHONPATH=src python3 -m sweepsmith scan --root /path/to/workspace
 PYTHONPATH=src python3 -m sweepsmith scan --root /path/to/workspace --json
+PYTHONPATH=src python3 -m sweepsmith scan --root /path/to/workspace --ndjson  # one JSON object per line: meta, items, summary
 PYTHONPATH=src python3 -m sweepsmith scan --root /path/to/workspace --jobs 3 --budget-seconds 900 --fail-on-partial
 PYTHONPATH=src python3 -m sweepsmith scan --root /path/to/workspace --fail-over-gb 10
 

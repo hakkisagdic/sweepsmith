@@ -102,6 +102,18 @@ Items emitted by `provider = "processes"` use `cls = "unknown"`, `category = "ot
 | `owner_state` | `string` | Ownership state: `"running"`, `"finished"`, `"removed"`, `"exists"`, `"unsure"`, or `"unknown"`. |
 | `flags` | `array[string]` | State flags from `{"orphan", "runaway", "idle-dev-server", "owned-running", "unknown-owner", "recent"}`. |
 
+## NDJSON stream (`scan --ndjson`)
+
+`sweepsmith scan --ndjson` prints one compact JSON object per line instead of one large object, so scripts can read a big scan line by line. It cannot be combined with `--json` (exit `2`). `--save` still writes the normal JSON snapshot. There are three line types, always in this order:
+
+| Line `type` | Count | Keys |
+|---|---|---|
+| `meta` | first line, once | `schema_version`, `generated_at`, `roots`, `warnings` |
+| `item` | one per item, in report order | the same keys as one `items[]` entry above |
+| `summary` | last line, once | `summary`, `totals_by_category`, `totals_by_class` (same values as the JSON report) |
+
+A scan with no items emits exactly two lines (`meta`, `summary`).
+
 ## Exit codes
 
 `sweepsmith scan` exits with:
