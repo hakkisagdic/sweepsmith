@@ -739,13 +739,19 @@ class GitProvider:
         display_cand = map_display_path(candidate_dir, ctx.roots)
         err = wt_res.reason or "git worktree list failed"
         reason = err if err.startswith("unsure: ") else f"unsure: {err}"
+        size_bytes: int | None = 0
+        exclude = getattr(ctx, "exclude", None)
+        if not (exclude and exclude.matches(display_cand)):
+            size_bytes, size_err = measure_dir_bytes(candidate_dir, ctx.runner)
+            if size_err is not None:
+                reason = f"{reason}; size unknown: {size_err}"
         return GitItem(
             id=make_item_id("git", "worktree", os.fspath(display_cand)),
             provider="git",
             kind="worktree",
             category="worktrees",
             path=os.fspath(display_cand),
-            size_bytes=0,
+            size_bytes=size_bytes or 0,
             age_days=0.0,
             owner=None,
             cls=Cls.UNKNOWN,
@@ -803,6 +809,16 @@ class GitProvider:
             )
         return items, ([] if local_ctx is ctx else local_ctx.warnings)
 
+    def _scan_slot(
+        self, slot: tuple[str, Any], ctx: ScanContext
+    ) -> tuple[list[Item], list[str]]:
+        """Evaluate one repository, or size one directory whose worktree list failed."""
+        kind, payload = slot
+        if kind == "repo":
+            return self._scan_repo(payload, ctx)
+        candidate_dir, wt_res = payload
+        return [self._unsure_worktree_item(candidate_dir, wt_res, ctx)], []
+
     def scan(self, ctx: ScanContext) -> Iterable[Item]:
         discovered = _discover_git_dirs(ctx)
         workers = _git_workers(ctx, len(discovered))
@@ -835,7 +851,7 @@ class GitProvider:
                 seen_repos.add(real_cand)
                 if _is_path_or_repo_protected(candidate_dir, ctx):
                     continue
-                slots.append(("item", self._unsure_worktree_item(candidate_dir, wt_res, ctx)))
+                slots.append(("unsure", (candidate_dir, wt_res)))
                 continue
 
             raw_worktrees = parse_worktree_porcelain(wt_res.stdout)
@@ -855,23 +871,16 @@ class GitProvider:
                 continue
             slots.append(("repo", (main_wt, raw_worktrees)))
 
-        # Stage 3: evaluate each repository (bounded pool); merge in discovery order.
-        repo_jobs = [payload for kind, payload in slots if kind == "repo"]
-        repo_results = iter(
-            _map_ordered(
-                lambda job: self._scan_repo(job, ctx),
-                repo_jobs,
-                _git_workers(ctx, len(repo_jobs)),
-            )
+        # Stage 3: evaluate each slot (bounded pool); merge in discovery order.
+        slot_results = _map_ordered(
+            lambda slot: self._scan_slot(slot, ctx),
+            slots,
+            _git_workers(ctx, len(slots)),
         )
         items: list[Item] = []
-        for kind, payload in slots:
-            if kind == "item":
-                items.append(payload)
-                continue
-            repo_items, repo_warnings = next(repo_results)
-            items.extend(repo_items)
-            ctx.warnings.extend(repo_warnings)
+        for slot_items, slot_warnings in slot_results:
+            items.extend(slot_items)
+            ctx.warnings.extend(slot_warnings)
         if preload_thread is not None:
             preload_thread.join()
         return items

@@ -714,6 +714,43 @@ rebuild = "make data"
         self.assertIn(str(pub_repo.repo), repos_prefix)
         self.assertIn(str(pub_wt), {it.path for it in items_prefix})
 
+    def test_folder_whose_worktree_list_failed_is_sized_and_stays_unsure(self) -> None:
+        scan_root = self.work_dir / "orphans"
+        orphan = scan_root / "lost-wt"
+        self.write_sized_file(orphan / "src" / "data.bin", 300 * 1024, age_days=40)
+        (orphan / ".git").write_text("gitdir: /nonexistent/worktrees/lost-wt\n", encoding="utf-8")
+
+        class FailingGitRunner(Runner):
+            def run(self, argv, *, timeout=None, cwd=None):
+                if argv[0] != "git":
+                    return super().run(argv, timeout=timeout, cwd=cwd)
+                return RunResult(
+                    argv=tuple(argv),
+                    returncode=128,
+                    stdout="",
+                    stderr="",
+                    ok=False,
+                    unsure=True,
+                    reason="git exited with status 128",
+                )
+
+        items, _ = self._scan(
+            roots=(scan_root,), runner=FailingGitRunner(timeout=30.0, env=self.env)
+        )
+        self.assertEqual([it.path for it in items], [str(orphan)])
+        self.assertGreaterEqual(items[0].size_bytes, 300 * 1024)
+        self.assertEqual(items[0].verdict, Verdict.KEEP)
+        self.assertEqual(items[0].cls, Cls.UNKNOWN)
+        self.assertEqual(items[0].action.kind, ActionKind.REPORT)
+        self.assertEqual(items[0].reason, "unsure: git exited with status 128")
+
+        # A failed measurement is named instead of showing a plain zero.
+        no_du = FailingGitRunner(timeout=30.0, env={**self.env, "FAKE_DU_EXIT": "1"})
+        items_no_du, _ = self._scan(roots=(scan_root,), runner=no_du)
+        self.assertEqual(items_no_du[0].size_bytes, 0)
+        self.assertEqual(items_no_du[0].verdict, Verdict.KEEP)
+        self.assertIn("size unknown: du exited with status 1", items_no_du[0].reason)
+
     def test_g9_static_no_delete_move_unlink_or_mutating_git_calls(self) -> None:
         slice_files = (
             REPO_ROOT / "src" / "sweepsmith" / "gitstate.py",

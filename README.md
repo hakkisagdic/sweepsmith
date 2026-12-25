@@ -13,7 +13,8 @@ It never deletes what you or your agents wrote. It identifies what a tool can re
   - `authored`: logs, scratch folders, or user artifacts that are never deleted automatically.
   - `foreign`: items owned by another user, session, or unlabelled external source.
   - `unknown`: anything unclassified, treated safely as keep.
-- **Unsure means keep**: if `lsof` or `du` fails or times out, affected paths become `keep (unsure: <reason>)`.
+- **Unsure means keep**: if `lsof` or `du` fails or times out, affected paths become `keep (unsure: <reason>)`. On a busy machine give `lsof` more time with `--lsof-timeout SECONDS` (`scan`, `plan`, `apply`) or `lsof_timeout_seconds = 60` in `machine.toml` (1 to 600, default 10; the flag wins).
+- **Private state files**: saved scans, the free-space log and the alarm state are created readable by the owner only (new folders `0700`, files `0600`).
 - **Protected paths**: dotfiles, credentials, `.git`, `.env*`, and system keychains are never candidates.
 
 ## Rules & Activity Tiers
@@ -64,6 +65,10 @@ PYTHONPATH=src python3 -m sweepsmith restore 20261122-050000/1
 # Permanently purge expired entries inside quarantine (disabled by default; requires purge_enabled = true or --i-know-purge-deletes)
 PYTHONPATH=src python3 -m sweepsmith purge --older-than-hours 48 --i-know-purge-deletes
 ```
+
+The text report counts symbolic links that point outside the scan roots in one line per root; `--json` and `--ndjson` list each one. They are never followed or changed.
+
+Sizes of Docker images and Ollama models are what removing that one image or model would free; [docs/REPORT.md](docs/REPORT.md#sizes-of-shared-data) explains how shared data is counted.
 
 ## Reversible Quarantine (`apply`, `restore`, `purge`)
 

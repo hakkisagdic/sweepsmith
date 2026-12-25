@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 import re
 import tempfile
@@ -11,7 +12,13 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from sweepsmith.run import Runner
+from sweepsmith.config import (
+    DEFAULT_LSOF_TIMEOUT_SECONDS,
+    MAX_LSOF_TIMEOUT_SECONDS,
+    MIN_LSOF_TIMEOUT_SECONDS,
+    MachineConfig,
+)
+from sweepsmith.run import DEFAULT_TIMEOUT_SECONDS, Runner, RunResult
 
 PS_INUSE_ARGV = ("ps", "-ww", "-ax", "-o", "pid=,command=")
 LSOF_CWD_ARGV = ("lsof", "-a", "-d", "cwd", "-Fpn")
@@ -138,8 +145,12 @@ class InUseChecker:
         home: Path | None = None,
         roots: Iterable[Path] = (),
         self_pid: int | None = None,
+        lsof_timeout: float | None = None,
     ) -> None:
         self._runner = runner
+        self._lsof_timeout = lsof_timeout
+        # Set when lsof reached its time limit; scan_all adds it to the report warnings.
+        self.timeout_warning: str = ""
         self._self_pid = os.getpid() if self_pid is None else self_pid
         self._extra_broad: set[str] = {
             normalize_open_path(tempfile.gettempdir()),
@@ -181,11 +192,25 @@ class InUseChecker:
             self._loaded = True
             self._load()
 
+    def _lsof_failure(self, res: RunResult, fallback: str) -> str:
+        """Reason for a failed lsof call; a reached time limit also sets timeout_warning."""
+        if not res.timed_out:
+            return res.reason or fallback
+        limit = self._lsof_timeout
+        if limit is None:
+            limit = getattr(self._runner, "timeout", DEFAULT_TIMEOUT_SECONDS)
+        self.timeout_warning = (
+            f"lsof did not answer in {limit:g} s, so open files are unknown and every item "
+            "that needs this check is kept; allow more time with --lsof-timeout or "
+            "lsof_timeout_seconds in machine.toml"
+        )
+        return f"lsof did not answer in {limit:g} s (timed out)"
+
     def _load(self) -> None:
 
-        res = self._runner.run(["lsof", "-nP", "-F", "n"])
+        res = self._runner.run(["lsof", "-nP", "-F", "n"], timeout=self._lsof_timeout)
         if not res.ok:
-            self._unsure_reason = res.reason or "lsof failed"
+            self._unsure_reason = self._lsof_failure(res, "lsof failed")
             return
 
         ps_res = self._runner.run(PS_INUSE_ARGV)
@@ -193,9 +218,9 @@ class InUseChecker:
             self._unsure_reason = ps_res.reason or "ps failed"
             return
 
-        cwd_res = self._runner.run(LSOF_CWD_ARGV)
+        cwd_res = self._runner.run(LSOF_CWD_ARGV, timeout=self._lsof_timeout)
         if not cwd_res.ok:
-            self._unsure_reason = cwd_res.reason or "lsof cwd failed"
+            self._unsure_reason = self._lsof_failure(cwd_res, "lsof cwd failed")
             return
 
         paths: set[str] = set()
@@ -292,11 +317,47 @@ class InUseChecker:
         return InUseStatus(in_use=False, unsure=False)
 
 
+def _lsof_timeout_seconds(raw: str) -> float:
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid number: {raw!r}") from exc
+    if not MIN_LSOF_TIMEOUT_SECONDS <= value <= MAX_LSOF_TIMEOUT_SECONDS:
+        raise argparse.ArgumentTypeError(
+            f"must be from {MIN_LSOF_TIMEOUT_SECONDS:g} to {MAX_LSOF_TIMEOUT_SECONDS:g} "
+            f"seconds, got {raw!r}"
+        )
+    return value
+
+
+def add_lsof_timeout_argument(parser: argparse.ArgumentParser) -> None:
+    """Register ``--lsof-timeout`` on a subcommand parser."""
+    parser.add_argument(
+        "--lsof-timeout",
+        type=_lsof_timeout_seconds,
+        default=None,
+        metavar="SECONDS",
+        help=(
+            f"Time limit for each lsof call of the in-use check, {MIN_LSOF_TIMEOUT_SECONDS:g} "
+            f"to {MAX_LSOF_TIMEOUT_SECONDS:g} (default: lsof_timeout_seconds in machine.toml, "
+            f"else {DEFAULT_LSOF_TIMEOUT_SECONDS:g}). Items are kept when lsof does not answer."
+        ),
+    )
+
+
+def lsof_timeout_from_args(args: argparse.Namespace, machine: MachineConfig) -> float:
+    """Return the limit given on the command line, else the machine setting."""
+    chosen = getattr(args, "lsof_timeout", None)
+    return machine.lsof_timeout_seconds if chosen is None else chosen
+
+
 __all__ = [
     "LSOF_CWD_ARGV",
     "PS_INUSE_ARGV",
     "InUseChecker",
     "InUseStatus",
+    "add_lsof_timeout_argument",
+    "lsof_timeout_from_args",
     "normalize_open_path",
     "under_open",
 ]

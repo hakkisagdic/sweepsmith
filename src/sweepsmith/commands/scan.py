@@ -18,7 +18,11 @@ from sweepsmith.exclude import (
     exclude_from_args,
     report_exclude_error,
 )
-from sweepsmith.inuse import InUseChecker
+from sweepsmith.inuse import (
+    InUseChecker,
+    add_lsof_timeout_argument,
+    lsof_timeout_from_args,
+)
 from sweepsmith.model import DEFAULT_SCAN_JOBS, ScanContext
 from sweepsmith.report import (
     build_report,
@@ -29,6 +33,7 @@ from sweepsmith.report import (
 )
 from sweepsmith.rules import resolve_rules
 from sweepsmith.run import Runner
+from sweepsmith.statefiles import make_private_dir, open_private
 
 COMMAND_NAME = "scan"
 COMMAND_HELP = "Scan roots read-only and print a text or JSON report."
@@ -104,7 +109,12 @@ def run_scan(args: argparse.Namespace) -> int:
     roots = resolve_scan_roots(args.roots, machine)
 
     runner = Runner()
-    inuse = InUseChecker(runner, home=home, roots=roots)
+    inuse = InUseChecker(
+        runner,
+        home=home,
+        roots=roots,
+        lsof_timeout=lsof_timeout_from_args(args, machine),
+    )
     now = time.time()
     jobs = getattr(args, "jobs", DEFAULT_SCAN_JOBS)
     budget_seconds = getattr(args, "budget_seconds", None)
@@ -145,10 +155,11 @@ def run_scan(args: argparse.Namespace) -> int:
 
     if args.save:
         scans_dir = state_dir / "scans"
-        scans_dir.mkdir(parents=True, exist_ok=True)
+        make_private_dir(scans_dir)
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         snapshot_path = scans_dir / f"scan-{stamp}.json"
-        snapshot_path.write_text(json_output, encoding="utf-8")
+        with open_private(snapshot_path, "w") as fh:
+            fh.write(json_output)
 
     if args.json:
         output = json_output
@@ -254,6 +265,7 @@ def register(parser: argparse.ArgumentParser) -> None:
         help="Run providers one after another instead of concurrently (same results).",
     )
     add_exclude_argument(parser)
+    add_lsof_timeout_argument(parser)
     parser.set_defaults(func=run_scan)
 
 

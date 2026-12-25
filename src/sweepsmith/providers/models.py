@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import fnmatch
+import json
 import os
 import pwd
 import re
 import shutil
+from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -22,6 +24,7 @@ from sweepsmith.model import (
     Verdict,
     make_item_id,
 )
+from sweepsmith.report import format_bytes
 
 WEIGHT_EXTENSIONS = frozenset({".gguf", ".safetensors", ".bin"})
 MIN_LOOSE_WEIGHT_BYTES = 1_000_000_000
@@ -59,6 +62,8 @@ _IEC_UNITS = {
     "tib": 1024**4,
     "pib": 1024**5,
 }
+_OLLAMA_DEFAULT_HOST = "registry.ollama.ai"
+_OLLAMA_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _AGE_RE = re.compile(
     r"^\s*(an?|about\s+an?|\d+(?:\.\d+)?)\s+"
     r"(second|minute|hour|day|week|month|year)s?\s+ago\s*$",
@@ -212,6 +217,49 @@ def _discover_hf_hub_dirs(ctx: ScanContext) -> list[Path]:
     return unique
 
 
+def _is_hf_repo_dir(path: Path) -> bool:
+    """True for the cache folder of one Hugging Face repository (it keeps files in blobs/)."""
+    blobs = path / "blobs"
+    return path.name.startswith(_HF_HUB_PREFIXES) and blobs.is_dir() and not blobs.is_symlink()
+
+
+def _hf_repo_item(repo_dir: Path, ctx: ScanContext) -> Item | None:
+    """Report one cached repository; du counts each blob once and never follows snapshot links."""
+    try:
+        st = os.lstat(repo_dir)
+    except OSError as exc:
+        ctx.warnings.append(f"cannot stat {repo_dir}: {exc}")
+        return None
+
+    size_bytes, size_err = _measure_du_bytes(repo_dir, ctx)
+    cls = Cls.REGENERABLE
+    reason = "report only"
+    undo = _hf_undo_command(repo_dir.name)
+    if size_err is not None or size_bytes is None:
+        size_bytes = 0
+        cls = Cls.UNKNOWN
+        reason = size_err or "size unknown"
+        if not reason.startswith("unsure: "):
+            reason = f"unsure: {reason}"
+        undo = ""
+
+    return Item(
+        id=make_item_id("models", "model", os.fspath(repo_dir)),
+        provider="models",
+        kind="model",
+        path=os.fspath(repo_dir),
+        size_bytes=size_bytes,
+        age_days=max(0.0, (ctx.now - st.st_mtime) / 86400.0),
+        owner=None,
+        cls=cls,
+        verdict=Verdict.KEEP,
+        reason=reason,
+        action=ActionSpec(ActionKind.REPORT),
+        undo=undo,
+        category="models",
+    )
+
+
 def _scan_hf_hub(ctx: ScanContext, hub_dirs: list[Path]) -> list[Item]:
     items: list[Item] = []
     extra_protected = getattr(ctx.machine, "protected", ())
@@ -254,56 +302,9 @@ def _scan_hf_hub(ctx: ScanContext, hub_dirs: list[Path]) -> list[Item]:
             ):
                 continue
 
-            try:
-                st = entry.stat(follow_symlinks=False)
-            except OSError as exc:
-                ctx.warnings.append(f"cannot stat {entry_path}: {exc}")
-                continue
-
-            age_days = max(0.0, (ctx.now - st.st_mtime) / 86400.0)
-            size_bytes, size_err = _measure_du_bytes(entry_path, ctx)
-            undo_cmd = _hf_undo_command(entry.name)
-
-            if size_err is not None or size_bytes is None:
-                reason = size_err or "size unknown"
-                if not reason.startswith("unsure: "):
-                    reason = f"unsure: {reason}"
-                items.append(
-                    Item(
-                        id=make_item_id("models", "model", os.fspath(entry_path)),
-                        provider="models",
-                        kind="model",
-                        path=os.fspath(entry_path),
-                        size_bytes=0,
-                        age_days=age_days,
-                        owner=None,
-                        cls=Cls.UNKNOWN,
-                        verdict=Verdict.KEEP,
-                        reason=reason,
-                        action=ActionSpec(ActionKind.REPORT),
-                        undo="",
-                        category="models",
-                    )
-                )
-                continue
-
-            items.append(
-                Item(
-                    id=make_item_id("models", "model", os.fspath(entry_path)),
-                    provider="models",
-                    kind="model",
-                    path=os.fspath(entry_path),
-                    size_bytes=size_bytes,
-                    age_days=age_days,
-                    owner=None,
-                    cls=Cls.REGENERABLE,
-                    verdict=Verdict.KEEP,
-                    reason="report only",
-                    action=ActionSpec(ActionKind.REPORT),
-                    undo=undo_cmd,
-                    category="models",
-                )
-            )
+            item = _hf_repo_item(entry_path, ctx)
+            if item is not None:
+                items.append(item)
     return items
 
 
@@ -328,6 +329,49 @@ def _make_ollama_unsure(reason: str) -> Item:
     )
 
 
+def _ollama_model_name(parts: tuple[str, ...]) -> str:
+    """Turn a manifest path (host, namespace, model, tag) into the name `ollama list` shows."""
+    repo, tag = parts[:-1], parts[-1]
+    if repo[:1] == (_OLLAMA_DEFAULT_HOST,):
+        repo = repo[1:]
+        if repo[:1] == ("library",):
+            repo = repo[1:]
+    return f"{'/'.join(repo)}:{tag}"
+
+
+def _read_ollama_store(ctx: ScanContext) -> dict[str, dict[str, int]] | None:
+    """Map each model name to its blobs {digest: bytes}; None unless all of it can be read."""
+    env_models = ctx.env.get("OLLAMA_MODELS", "").strip()
+    store = Path(env_models) if env_models else ctx.home / ".ollama" / "models"
+    exclude = getattr(ctx, "exclude", None)
+    if exclude and exclude.matches(store):
+        return None
+
+    def stop(exc: OSError) -> None:
+        raise exc
+
+    manifests = store / "manifests"
+    models: dict[str, dict[str, int]] = {}
+    try:
+        for folder, _, names in os.walk(manifests, onerror=stop):
+            for name in names:
+                if name.startswith("."):
+                    continue
+                path = Path(folder) / name
+                manifest = json.loads(path.read_text(encoding="utf-8"))
+                blobs: dict[str, int] = {}
+                for part in (manifest["config"], *manifest["layers"]):
+                    digest = part["digest"]
+                    if not _OLLAMA_DIGEST_RE.match(digest):
+                        return None
+                    blob = store / "blobs" / digest.replace(":", "-")
+                    blobs[digest] = os.lstat(blob).st_size
+                models[_ollama_model_name(path.relative_to(manifests).parts)] = blobs
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return models
+
+
 def _scan_ollama(ctx: ScanContext) -> list[Item]:
     path_env = ctx.env.get("PATH", "")
     if shutil.which("ollama", path=path_env or None) is None:
@@ -346,7 +390,7 @@ def _scan_ollama(ctx: ScanContext) -> list[Item]:
     if len(header_cols) < 3 or header_cols[0] != "NAME" or "SIZE" not in header_cols:
         return [_make_ollama_unsure("unparsable ollama list output")]
 
-    items: list[Item] = []
+    rows: list[tuple[str, int, float]] = []
     for line in lines[1:]:
         cols = re.split(r"\s{2,}|\t+", line.strip())
         if len(cols) < 3:
@@ -368,7 +412,31 @@ def _scan_ollama(ctx: ScanContext) -> list[Item]:
             mod_idx = header_cols.index("MODIFIED")
             if mod_idx < len(cols):
                 age_days = _parse_relative_age_days(cols[mod_idx])
+        rows.append((name, size_bytes, age_days))
 
+    # Models share blobs. When the store is readable every blob counts once: a model shows
+    # the blobs only it uses, and the shared ones form one item of their own.
+    store = _read_ollama_store(ctx) if rows else None
+    if store is not None and any(name not in store for name, _, _ in rows):
+        store = None
+    if store is None and len(rows) > 1:
+        ctx.warnings.append(
+            "ollama: model store not readable; sizes come from `ollama list` and may count "
+            "shared blobs more than once"
+        )
+    users = Counter(digest for blobs in (store or {}).values() for digest in blobs)
+
+    items: list[Item] = []
+    shared_blobs: dict[str, int] = {}
+    for name, size_bytes, age_days in rows:
+        reason = "report only"
+        if store is not None:
+            shared = {d: size for d, size in store[name].items() if users[d] > 1}
+            shared_blobs.update(shared)
+            shared_bytes = sum(shared.values())
+            size_bytes = sum(store[name].values()) - shared_bytes
+            if shared_bytes > 0:
+                reason = f"report only; {format_bytes(shared_bytes)} more is shared with other models"
         virtual_path = f"//ollama/model/{_safe_virtual_segment(name)}"
         items.append(
             Item(
@@ -381,9 +449,27 @@ def _scan_ollama(ctx: ScanContext) -> list[Item]:
                 owner=None,
                 cls=Cls.REGENERABLE,
                 verdict=Verdict.KEEP,
-                reason="report only",
+                reason=reason,
                 action=ActionSpec(ActionKind.REPORT),
                 undo=f"ollama pull {name}",
+                category="models",
+            )
+        )
+    if shared_blobs:
+        items.append(
+            Item(
+                id=make_item_id("models", "shared-blobs", "//ollama/shared-blobs"),
+                provider="models",
+                kind="shared-blobs",
+                path="//ollama/shared-blobs",
+                size_bytes=sum(shared_blobs.values()),
+                age_days=0.0,
+                owner=None,
+                cls=Cls.REGENERABLE,
+                verdict=Verdict.KEEP,
+                reason="report only: blobs used by more than one model",
+                action=ActionSpec(ActionKind.REPORT),
+                undo="",
                 category="models",
             )
         )
@@ -491,7 +577,15 @@ def _scan_loose_weights(
                         extra_protected=extra_protected,
                         roots=ctx.roots,
                     ):
-                        stack.append((entry_path, active_repo_cfg))
+                        if not _is_hf_repo_dir(entry_path):
+                            stack.append((entry_path, active_repo_cfg))
+                        elif norm_entry not in seen_files:
+                            # A cache outside the usual hub folders: blobs have no weight
+                            # suffix and snapshots only link to them, so take the whole repo.
+                            seen_files.add(norm_entry)
+                            hf_item = _hf_repo_item(entry_path, ctx)
+                            if hf_item is not None:
+                                items.append(hf_item)
                     continue
 
                 if not entry.is_file(follow_symlinks=False):

@@ -22,7 +22,11 @@ from sweepsmith.exclude import (
     exclude_from_args,
     report_exclude_error,
 )
-from sweepsmith.inuse import InUseChecker
+from sweepsmith.inuse import (
+    InUseChecker,
+    add_lsof_timeout_argument,
+    lsof_timeout_from_args,
+)
 from sweepsmith.model import ActionSpec, Item, ScanContext, Verdict
 from sweepsmith.report import REPORT_CATEGORIES, SCHEMA_VERSION, format_bytes
 from sweepsmith.rules import resolve_rules
@@ -199,7 +203,12 @@ def run_plan(args: argparse.Namespace) -> int:
     roots = resolve_scan_roots(args.roots, machine)
 
     runner = Runner()
-    inuse = InUseChecker(runner, home=home, roots=roots)
+    inuse = InUseChecker(
+        runner,
+        home=home,
+        roots=roots,
+        lsof_timeout=lsof_timeout_from_args(args, machine),
+    )
     now = time.time()
     try:
         exclude = exclude_from_args(args, home, machine)
@@ -233,6 +242,9 @@ def run_plan(args: argparse.Namespace) -> int:
         else format_plan_text(planned, warnings=ctx.warnings)
     )
     sys.stdout.write(output)
+    if args.json and inuse.timeout_warning:
+        # The JSON plan has no warnings key, and an empty plan needs its reason.
+        sys.stderr.write(f"{inuse.timeout_warning}\n")
     return 0
 
 
@@ -297,6 +309,7 @@ def register(parser: argparse.ArgumentParser) -> None:
         help="Extra minimum size filter in MiB applied on top of rule thresholds.",
     )
     add_exclude_argument(parser)
+    add_lsof_timeout_argument(parser)
     parser.set_defaults(func=run_plan)
 
 

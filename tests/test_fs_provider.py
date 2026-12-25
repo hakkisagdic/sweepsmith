@@ -317,6 +317,33 @@ rebuild = "cargo build"
         self.assertEqual(t_du.verdict, Verdict.KEEP)
         self.assertTrue(t_du.verdict_label.startswith("keep (unsure: "))
 
+    def test_links_outside_the_roots_are_one_text_line_per_root(self) -> None:
+        outside = self.tmp / "outside-area"
+        outside.mkdir()
+        roots = (self.work_dir / "root-a", self.work_dir / "root-b")
+        links = []
+        for root, count in zip(roots, (5, 2), strict=True):
+            (root / "sub").mkdir(parents=True)
+            for idx in range(count):
+                link = root / "sub" / f"away-{idx}"
+                link.symlink_to(outside)
+                links.append(link)
+
+        _, report = self._scan_with_context(roots=roots)
+
+        text = format_text(report)
+        self.assertNotIn("away-", text)
+        self.assertEqual(text.count("symlink outside root"), 2)
+        for root, count in zip(roots, (5, 2), strict=True):
+            self.assertIn(f"{count} symbolic link(s) under {root} ", text)
+
+        # JSON still lists every link, always as keep, and nothing touches them.
+        payload = json.loads(format_json(report))
+        listed = {it["path"]: it for it in payload["items"]}
+        self.assertEqual(sorted(listed), sorted(str(link) for link in links))
+        self.assertEqual({it["verdict"] for it in listed.values()}, {"keep"})
+        self.assertTrue(all(link.is_symlink() for link in links))
+
     def test_k6_docs_report_documents_json_keys(self) -> None:
         doc_path = Path(__file__).resolve().parent.parent / "docs" / "REPORT.md"
         self.assertTrue(doc_path.exists(), "docs/REPORT.md is missing")

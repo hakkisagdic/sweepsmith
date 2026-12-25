@@ -10,7 +10,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sweepsmith.engine import category_for_kind
+from sweepsmith.detect import normalize_fs_path
+from sweepsmith.engine import SYMLINK_OUTSIDE_REASON, category_for_kind
 from sweepsmith.model import Cls, Item, Verdict
 
 SCHEMA_VERSION = 1
@@ -280,6 +281,32 @@ def format_ndjson(report: ScanReport) -> str:
     )
 
 
+def _split_outside_links(report: ScanReport) -> tuple[list[Item], dict[str, int]]:
+    """Separate links that point outside the roots: other items, and link count per root."""
+    norm_roots = sorted(
+        ((normalize_fs_path(root), root) for root in report.roots),
+        key=lambda pair: -len(pair[0]),
+    )
+    listed: list[Item] = []
+    links: dict[str, int] = {}
+    for item in report.items:
+        if item.reason == SYMLINK_OUTSIDE_REASON:
+            norm = normalize_fs_path(item.path)
+            owner_root = next(
+                (
+                    root
+                    for norm_root, root in norm_roots
+                    if norm == norm_root or norm.startswith(norm_root.rstrip("/") + "/")
+                ),
+                None,
+            )
+            if owner_root is not None:
+                links[owner_root] = links.get(owner_root, 0) + 1
+                continue
+        listed.append(item)
+    return listed, links
+
+
 def format_text(report: ScanReport) -> str:
     """Render report as human-readable text showing totals and per-item verdicts."""
     lines: list[str] = [
@@ -343,7 +370,8 @@ def format_text(report: ScanReport) -> str:
     if not report.items:
         lines.append("  (none)")
     else:
-        for item in report.items:
+        listed, outside_links = _split_outside_links(report)
+        for item in listed:
             cat = item.category or category_for_kind(item.kind)
             tier_part = f" tier={item.tier}" if item.tier else ""
             activity_part = (
@@ -358,6 +386,11 @@ def format_text(report: ScanReport) -> str:
                 f"{format_bytes(item.size_bytes)} {item.age_days:.1f}d"
                 f"{tier_part}{activity_part}{owner_part} "
                 f"{item.path}{undo_part}"
+            )
+        for root, count in sorted(outside_links.items()):
+            lines.append(
+                f"  [keep ({SYMLINK_OUTSIDE_REASON})] {count} symbolic link(s) under {root} "
+                "(--json lists each one)"
             )
 
     if report.timings_seconds:

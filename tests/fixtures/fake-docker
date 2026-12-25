@@ -303,7 +303,14 @@ def _handle_system_df(rest: list[str], state: dict[str, Any]) -> str:
                     "Links": str(vol.get("Links", vol.get("RefCount", 0))),
                 }
             )
-        img_rows = [_image_row(img) for img in images]
+        img_rows = [
+            {
+                **_image_row(img),
+                "SharedSize": str(img.get("SharedSize", "N/A")),
+                "UniqueSize": str(img.get("UniqueSize", "N/A")),
+            }
+            for img in images
+        ]
         ctr_rows = [_container_ps_row(c) for c in containers]
         payload = {
             "Images": img_rows,
