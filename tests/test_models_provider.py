@@ -354,6 +354,17 @@ class TestModelsProvider(helpers.SandboxTestCase):
         items, _, _ = self._scan_models(roots=(scan_root,))
         self.assertEqual(len([it for it in items if it.path.endswith(repo.name)]), 1)
 
+    def test_hub_folder_that_is_a_link_itself_is_reported_at_its_real_path(self) -> None:
+        scan_root = self.work_dir / "big-disk"
+        repo = scan_root / "hub" / "models--acme--tiny-llama"
+        self.write_sized_file(repo / "blobs" / ("ef" * 32), 512 * 1024, age_days=14)
+        standard = self.home / ".cache" / "huggingface"
+        standard.mkdir(parents=True)
+        (standard / "hub").symlink_to(scan_root / "hub")
+
+        items, _, _ = self._scan_models(roots=(scan_root,))
+        self.assertEqual([it.path for it in items if it.path.endswith(repo.name)], [str(repo)])
+
     def test_ollama_error_or_unparsable_output_becomes_unsure_and_missing_ollama_warns(self) -> None:
         scan_root = self.work_dir / "m-err"
         gguf = self._write_sparse_file(scan_root / "local.gguf", 2 * GiB, age_days=5)

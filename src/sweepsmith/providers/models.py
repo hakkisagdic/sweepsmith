@@ -260,8 +260,10 @@ def _hf_repo_item(repo_dir: Path, ctx: ScanContext) -> Item | None:
     )
 
 
-def _scan_hf_hub(ctx: ScanContext, hub_dirs: list[Path]) -> list[Item]:
+def _scan_hf_hub(ctx: ScanContext, hub_dirs: list[Path]) -> tuple[list[Item], set[str]]:
+    """The repositories in the hub folders, and the real paths of the folders that were read."""
     items: list[Item] = []
+    read: set[str] = set()
     extra_protected = getattr(ctx.machine, "protected", ())
     mc_path = getattr(ctx, "machine_config_path", None)
 
@@ -278,12 +280,17 @@ def _scan_hf_hub(ctx: ScanContext, hub_dirs: list[Path]) -> list[Item]:
         ):
             continue
 
+        real = normalize_fs_path(os.path.realpath(hub_dir))
+        if real in read:
+            continue  # the same folder under another name
+
         try:
             with os.scandir(hub_dir) as it:
                 entries = sorted(it, key=lambda e: e.name)
         except OSError as exc:
             ctx.warnings.append(f"cannot read HF hub directory {hub_dir}: {exc}")
             continue
+        read.add(real)
 
         for entry in entries:
             if entry.name.startswith(".") or not entry.name.startswith(_HF_HUB_PREFIXES):
@@ -305,7 +312,7 @@ def _scan_hf_hub(ctx: ScanContext, hub_dirs: list[Path]) -> list[Item]:
             item = _hf_repo_item(entry_path, ctx)
             if item is not None:
                 items.append(item)
-    return items
+    return items, read
 
 
 def _make_ollama_unsure(reason: str) -> Item:
@@ -649,7 +656,8 @@ class ModelsProvider:
     def scan(self, ctx: ScanContext) -> Iterable[Item]:
         hf_hub_dirs = _discover_hf_hub_dirs(ctx)
         items: list[Item] = []
-        items.extend(_scan_hf_hub(ctx, hf_hub_dirs))
+        hub_items, hubs_read = _scan_hf_hub(ctx, hf_hub_dirs)
+        items.extend(hub_items)
         items.extend(_scan_ollama(ctx))
 
         skip_dirs = {normalize_fs_path(p) for p in hf_hub_dirs}
@@ -657,8 +665,9 @@ class ModelsProvider:
         ollama_models_env = ctx.env.get("OLLAMA_MODELS", "").strip()
         if ollama_models_env:
             skip_dirs.add(normalize_fs_path(Path(ollama_models_env)))
-        # The same store can also be reached by its real path, for example when ~/.cache is a link.
-        skip_dirs |= {normalize_fs_path(os.path.realpath(p)) for p in skip_dirs}
+        # A hub that was read can be reached again by its real path, for example when ~/.cache is a link. One that
+        # was passed over, such as a link itself, is still found by the walk below.
+        skip_dirs |= hubs_read
 
         items.extend(_scan_loose_weights(ctx, skip_dirs=skip_dirs))
         return items

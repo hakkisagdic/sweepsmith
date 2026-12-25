@@ -16,8 +16,8 @@
 - Docker images show their unique size, so layers shared by several images no longer count more than once; the reason names the shared part. When Docker does not give unique sizes, a warning says that shared layers may count twice.
 - Ollama models show the size that removing the model would free. Blobs used by several models are one separate `//ollama/shared-blobs` item, so the total counts each blob once. When the model store cannot be read, the sizes come from `ollama list` and a warning says so.
 - The text report shows symbolic links that point outside the scan roots as one line per root with their number. `--json` and `--ndjson` still list each link.
-- Folders whose `git worktree list` fails are measured instead of shown with size 0. They stay `keep (unsure: ...)`.
-- Saved scans, the free-space log and the alarm state are created readable by the owner only (new folders `0700`, files `0600`). Existing files get the same mode the next time they are written.
+- Worktree folders whose `git worktree list` fails are measured instead of shown with size 0; a main repository (one with a `.git` folder) is not, because it can hold worktrees that are listed themselves. They stay `keep (unsure: ...)`.
+- Saved scans, the free-space log and the alarm state are created readable by the owner only (new folders `0700`, files `0600`). Existing files get the same mode the next time they are written; a link in place of such a file is written through and its target keeps its mode.
 
 ## 0.1.0 - 2026-11-22
 
