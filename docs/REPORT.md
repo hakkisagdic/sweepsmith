@@ -71,7 +71,7 @@ Every bucket under `totals_by_category` (`deps/build`, `caches`, `temp`, `logs`,
 
 - **Docker images**: `size_bytes` is the unique size from `docker system df -v`. Layers used by several images are not part of any image size; the `reason` names their size (`... more is shared with other images`), and the sum of the images is never above the space they really use. If Docker gives no unique sizes, the full image sizes are used and a `docker:` warning says that they may count shared layers twice.
 - **Ollama models**: `size_bytes` is the size of the blobs that only this model uses, read from the manifests in `OLLAMA_MODELS` or `~/.ollama/models`. Blobs used by more than one model form one item, `//ollama/shared-blobs` (`kind = "shared-blobs"`), so the `models` total counts each blob once. If the store cannot be read completely, the sizes of `ollama list` are used and an `ollama:` warning says that they may count shared blobs more than once.
-- **Hugging Face caches**: one item per cached repository. The files in `blobs/` count once; the links in `snapshots/` are not followed.
+- **Hugging Face caches**: one item per cached repository. The files in `blobs/` count once in it; the links in `snapshots/` are not followed. When a scan root contains the cache, a cache rule or the `temp` rules can report the same folder in their own category as well, so add up the items of one category, not of all.
 
 ## Symbolic links outside the roots
 

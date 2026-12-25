@@ -751,6 +751,16 @@ rebuild = "make data"
         self.assertEqual(items_no_du[0].verdict, Verdict.KEEP)
         self.assertIn("size unknown: du exited with status 1", items_no_du[0].reason)
 
+        # A main repository can hold worktrees that are items of their own: it is not sized.
+        main_root = self.work_dir / "mains"
+        main_repo = main_root / "repo"
+        self.write_sized_file(main_repo / "src" / "data.bin", 300 * 1024, age_days=40)
+        (main_repo / ".git").mkdir()
+        items_main, _ = self._scan(
+            roots=(main_root,), runner=FailingGitRunner(timeout=30.0, env=self.env)
+        )
+        self.assertEqual([(it.path, it.size_bytes) for it in items_main], [(str(main_repo), 0)])
+
     def test_g9_static_no_delete_move_unlink_or_mutating_git_calls(self) -> None:
         slice_files = (
             REPO_ROOT / "src" / "sweepsmith" / "gitstate.py",

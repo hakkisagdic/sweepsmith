@@ -23,13 +23,18 @@ def _private_opener(path: str, flags: int) -> int:
 
 
 def open_private(path: Path, mode: str) -> TextIO:
-    """Open a text file for writing with mode 0600, tightening a file that already exists."""
+    """Open a text file for writing with mode 0600, tightening a file that already exists.
+
+    A link in place of the file was put there on purpose: it is still written through, but the
+    permissions of what it points to (a shared file, a device) are not ours to change.
+    """
     handle = open(path, mode, encoding="utf-8", opener=_private_opener)
     try:
-        if stat.S_IMODE(os.fstat(handle.fileno()).st_mode) & 0o077:
+        info = os.fstat(handle.fileno())
+        if stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) & 0o077 and not path.is_symlink():
             os.fchmod(handle.fileno(), PRIVATE_FILE_MODE)
     except (AttributeError, NotImplementedError, OSError):
-        pass  # no chmod on this system or volume: the file is still written
+        pass  # no chmod on this system or volume, or another user's file: it is still written
     return handle
 
 

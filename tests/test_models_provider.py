@@ -345,6 +345,15 @@ class TestModelsProvider(helpers.SandboxTestCase):
         self.assertEqual(items[0].verdict, Verdict.KEEP)
         self.assertEqual(items[0].undo, "hf download acme/tiny-llama")
 
+    def test_hub_folder_reached_through_a_linked_cache_folder_is_counted_once(self) -> None:
+        scan_root = self.work_dir / "big-disk"
+        repo = scan_root / "cache" / "huggingface" / "hub" / "models--acme--tiny-llama"
+        self.write_sized_file(repo / "blobs" / ("cd" * 32), 512 * 1024, age_days=14)
+        (self.home / ".cache").symlink_to(scan_root / "cache")
+
+        items, _, _ = self._scan_models(roots=(scan_root,))
+        self.assertEqual(len([it for it in items if it.path.endswith(repo.name)]), 1)
+
     def test_ollama_error_or_unparsable_output_becomes_unsure_and_missing_ollama_warns(self) -> None:
         scan_root = self.work_dir / "m-err"
         gguf = self._write_sparse_file(scan_root / "local.gguf", 2 * GiB, age_days=5)

@@ -46,6 +46,7 @@ class _SilentLsofRunner(Runner):
 class TestLsofTimeout(helpers.SandboxTestCase):
     def setUp(self) -> None:
         super().setUp()
+        helpers._write_executable(self.bin_dir / "docker", "#!/bin/sh\nexit 1\n")
         self.root = self.work_dir / "limit-root"
         proj = self.root / "crate"
         self.write_sized_file(proj / "Cargo.toml", 32, age_days=10)

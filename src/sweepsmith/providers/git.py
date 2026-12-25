@@ -741,7 +741,10 @@ class GitProvider:
         reason = err if err.startswith("unsure: ") else f"unsure: {err}"
         size_bytes: int | None = 0
         exclude = getattr(ctx, "exclude", None)
-        if not (exclude and exclude.matches(display_cand)):
+        # A main repository has a `.git` folder. It can hold worktrees that are items of their own,
+        # so its size would count them twice; a linked or orphaned worktree only has a `.git` file.
+        is_main = (candidate_dir / ".git").is_dir()
+        if not is_main and not (exclude and exclude.matches(display_cand)):
             size_bytes, size_err = measure_dir_bytes(candidate_dir, ctx.runner)
             if size_err is not None:
                 reason = f"{reason}; size unknown: {size_err}"

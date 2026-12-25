@@ -657,6 +657,8 @@ class ModelsProvider:
         ollama_models_env = ctx.env.get("OLLAMA_MODELS", "").strip()
         if ollama_models_env:
             skip_dirs.add(normalize_fs_path(Path(ollama_models_env)))
+        # The same store can also be reached by its real path, for example when ~/.cache is a link.
+        skip_dirs |= {normalize_fs_path(os.path.realpath(p)) for p in skip_dirs}
 
         items.extend(_scan_loose_weights(ctx, skip_dirs=skip_dirs))
         return items

@@ -30,6 +30,7 @@ def _mode(path: Path) -> int:
 class TestStateFileModes(helpers.SandboxTestCase):
     def setUp(self) -> None:
         super().setUp()
+        helpers._write_executable(self.bin_dir / "docker", "#!/bin/sh\nexit 1\n")
         self.addCleanup(os.umask, os.umask(0o022))
 
     def _write_both(self, state_dir: Path) -> tuple[Path, Path, list[str]]:
@@ -69,6 +70,17 @@ class TestStateFileModes(helpers.SandboxTestCase):
         self.assertEqual(_mode(saved[0]), 0o600)
         self.assertEqual(_mode(state_dir / "scans"), 0o700)
         self.assertEqual(_mode(state_dir), 0o700)
+
+    def test_link_in_place_of_a_state_file_keeps_the_permissions_of_its_target(self) -> None:
+        shared = self.work_dir / "shared.jsonl"
+        shared.write_text("", encoding="utf-8")
+        shared.chmod(0o644)
+        state_dir = self.tmp / "linked" / "state"
+        state_dir.mkdir(parents=True)
+        (state_dir / "free_space.jsonl").symlink_to(shared)
+        self._write_both(state_dir)
+        self.assertEqual(_mode(shared), 0o644)
+        self.assertNotEqual(shared.read_text(encoding="utf-8"), "")
 
     def test_free_space_log_and_alarm_state_are_owner_only(self) -> None:
         state_dir = self.tmp / "fresh" / "state"
