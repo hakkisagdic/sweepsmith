@@ -14,6 +14,7 @@ from typing import Any
 from sweepsmith.config import MachineConfig
 from sweepsmith.report import format_bytes
 from sweepsmith.run import Runner, RunResult, run_notify
+from sweepsmith.statefiles import make_private_dir, open_private
 from sweepsmith.trashinfo import (
     BYTES_PER_GB,
     TrashReport,
@@ -575,11 +576,11 @@ def _append_free_space_log(
     warnings: list[str],
 ) -> None:
     try:
-        log_path.parent.mkdir(parents=True, exist_ok=True)
+        make_private_dir(log_path.parent)
         entry = json.dumps(
             {"ts": ts.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "free_bytes": free_bytes}
         )
-        with open(log_path, "a", encoding="utf-8") as fh:
+        with open_private(log_path, "a") as fh:
             fh.write(entry + "\n")
     except OSError as exc:
         warnings.append(f"failed to record free space sample {log_path}: {exc}")
@@ -656,8 +657,9 @@ def _write_alarm_state(
     warnings: list[str],
 ) -> None:
     try:
-        state_file.parent.mkdir(parents=True, exist_ok=True)
-        state_file.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        make_private_dir(state_file.parent)
+        with open_private(state_file, "w") as fh:
+            fh.write(json.dumps(payload, indent=2) + "\n")
     except OSError as exc:
         warnings.append(f"failed to write alarm state {state_file}: {exc}")
 

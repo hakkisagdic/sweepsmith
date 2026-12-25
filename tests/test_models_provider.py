@@ -252,6 +252,119 @@ class TestModelsProvider(helpers.SandboxTestCase):
         self.assertAlmostEqual(qwen_item.age_days, 2.0, places=1)
         self.assertEqual(report.summary["candidate_items"], 0)
 
+    def _write_ollama_manifest(
+        self, store: Path, rel: str, config: tuple[str, int], *layers: tuple[str, int]
+    ) -> None:
+        """Write one made-up manifest and its blobs; a blob is (hex digit, size)."""
+        parts = []
+        for digit, size in (config, *layers):
+            digest = "sha256:" + digit * 64
+            parts.append({"digest": digest, "size": size})
+            self.write_sized_file(store / "blobs" / digest.replace(":", "-"), size)
+        path = store / "manifests" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({"schemaVersion": 2, "config": parts[0], "layers": parts[1:]}),
+            encoding="utf-8",
+        )
+
+    def test_ollama_blobs_count_once_and_models_show_their_own_size(self) -> None:
+        library = "registry.ollama.ai/library"
+        base = ("a", 9000)
+        rows = [
+            {"name": name, "size": "9.5 KB", "modified": "2 days ago"}
+            for name in ("demo:base", "demo:tuned", "team/solo:latest")
+        ]
+        default_store = self.home / ".ollama" / "models"
+        env_store = self.tmp / "ollama-store"
+        for store, extra_env in (
+            (default_store, {}),
+            (env_store, {"OLLAMA_MODELS": str(env_store)}),
+        ):
+            with self.subTest(store=store.name):
+                self._write_ollama_manifest(store, f"{library}/demo/base", ("b", 10), base)
+                self._write_ollama_manifest(
+                    store, f"{library}/demo/tuned", ("c", 20), base, ("d", 400)
+                )
+                self._write_ollama_manifest(
+                    store, "registry.ollama.ai/team/solo/latest", ("e", 30), ("f", 5000)
+                )
+                items, report, ctx = self._scan_models(ollama_models=rows, extra_env=extra_env)
+                by_path = {it.path: it for it in items}
+
+                self.assertEqual(by_path["//ollama/model/demo:base"].size_bytes, 10)
+                self.assertEqual(by_path["//ollama/model/demo:tuned"].size_bytes, 420)
+                self.assertEqual(by_path["//ollama/model/team_solo:latest"].size_bytes, 5030)
+                self.assertIn("shared with other models", by_path["//ollama/model/demo:base"].reason)
+                self.assertEqual(by_path["//ollama/model/team_solo:latest"].reason, "report only")
+
+                shared = by_path["//ollama/shared-blobs"]
+                self.assertEqual(shared.size_bytes, 9000)
+                self.assertEqual(shared.verdict, Verdict.KEEP)
+                self.assertEqual(shared.action, ActionSpec(ActionKind.REPORT))
+
+                on_disk = sum(p.stat().st_size for p in (store / "blobs").iterdir())
+                self.assertEqual(report.totals_by_category["models"].bytes, on_disk)
+                self.assertFalse(any("shared blobs" in w for w in ctx.warnings))
+
+    def test_ollama_without_readable_store_says_blobs_may_count_twice(self) -> None:
+        rows = [
+            {"name": "demo:base", "size": "4 GB", "modified": "2 days ago"},
+            {"name": "demo:tuned", "size": "5 GB", "modified": "2 days ago"},
+        ]
+        store = self.home / ".ollama" / "models"
+        self._write_ollama_manifest(
+            store, "registry.ollama.ai/library/demo/base", ("b", 10), ("a", 9000)
+        )
+        broken = store / "manifests" / "registry.ollama.ai" / "library" / "demo" / "tuned"
+        broken.write_text("{not json", encoding="utf-8")
+
+        items, _, ctx = self._scan_models(ollama_models=rows)
+        self.assertEqual(
+            sorted(it.size_bytes for it in items), [4_000_000_000, 5_000_000_000]
+        )
+        self.assertTrue(
+            any("may count shared blobs more than once" in w for w in ctx.warnings),
+            ctx.warnings,
+        )
+
+    def test_huggingface_cache_outside_the_hub_folders_is_counted_once(self) -> None:
+        scan_root = self.work_dir / "bench"
+        repo = scan_root / "hf-store" / "hub" / "models--acme--tiny-llama"
+        blob = self.write_sized_file(repo / "blobs" / ("ab" * 32), 512 * 1024, age_days=14)
+        for revision in ("rev1", "rev2"):
+            snapshot = repo / "snapshots" / revision
+            snapshot.mkdir(parents=True)
+            (snapshot / "model.safetensors").symlink_to(blob)
+
+        # Overlapping roots see the same cache twice; it is still one item.
+        items, _, _ = self._scan_models(roots=(scan_root, scan_root / "hf-store"))
+        self.assertEqual([it.path for it in items], [str(repo)])
+        self.assertGreaterEqual(items[0].size_bytes, 512 * 1024)
+        self.assertLess(items[0].size_bytes, 2 * 512 * 1024)
+        self.assertEqual(items[0].verdict, Verdict.KEEP)
+        self.assertEqual(items[0].undo, "hf download acme/tiny-llama")
+
+    def test_hub_folder_reached_through_a_linked_cache_folder_is_counted_once(self) -> None:
+        scan_root = self.work_dir / "big-disk"
+        repo = scan_root / "cache" / "huggingface" / "hub" / "models--acme--tiny-llama"
+        self.write_sized_file(repo / "blobs" / ("cd" * 32), 512 * 1024, age_days=14)
+        (self.home / ".cache").symlink_to(scan_root / "cache")
+
+        items, _, _ = self._scan_models(roots=(scan_root,))
+        self.assertEqual(len([it for it in items if it.path.endswith(repo.name)]), 1)
+
+    def test_hub_folder_that_is_a_link_itself_is_reported_at_its_real_path(self) -> None:
+        scan_root = self.work_dir / "big-disk"
+        repo = scan_root / "hub" / "models--acme--tiny-llama"
+        self.write_sized_file(repo / "blobs" / ("ef" * 32), 512 * 1024, age_days=14)
+        standard = self.home / ".cache" / "huggingface"
+        standard.mkdir(parents=True)
+        (standard / "hub").symlink_to(scan_root / "hub")
+
+        items, _, _ = self._scan_models(roots=(scan_root,))
+        self.assertEqual([it.path for it in items if it.path.endswith(repo.name)], [str(repo)])
+
     def test_ollama_error_or_unparsable_output_becomes_unsure_and_missing_ollama_warns(self) -> None:
         scan_root = self.work_dir / "m-err"
         gguf = self._write_sparse_file(scan_root / "local.gguf", 2 * GiB, age_days=5)

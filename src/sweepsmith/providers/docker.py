@@ -78,6 +78,30 @@ def _parse_size_bytes(raw: Any) -> int:
     return max(0, int(num * mult))
 
 
+def _short_image_id(raw: Any) -> str:
+    return str(raw or "").strip().removeprefix("sha256:")[:12]
+
+
+def _unique_image_sizes(df_rows: list[dict[str, Any]] | None) -> dict[str, tuple[int, int]]:
+    """Map short image id to (unique, shared) bytes from verbose `docker system df` output."""
+    image_rows = df_rows[0].get("Images") if df_rows else None
+    if not isinstance(image_rows, list):
+        return {}
+    sizes: dict[str, tuple[int, int]] = {}
+    for row in image_rows:
+        if not isinstance(row, dict):
+            continue
+        short_id = _short_image_id(row.get("ID"))
+        unique = row.get("UniqueSize")
+        # Docker prints "N/A" when it did not compute the size; that is not zero.
+        if short_id and isinstance(unique, str) and _SIZE_RE.match(unique):
+            sizes[short_id] = (
+                _parse_size_bytes(unique),
+                _parse_size_bytes(row.get("SharedSize")),
+            )
+    return sizes
+
+
 def _parse_labels(raw: Any) -> dict[str, str]:
     if isinstance(raw, dict):
         return {
@@ -443,6 +467,8 @@ class DockerProvider:
             if ref and ref not in bucket["refs"]:
                 bucket["refs"].append(ref)
 
+        unique_sizes = _unique_image_sizes(df_rows)
+        without_unique = 0
         for key, img_info in images_by_id.items():
             iid = img_info["id"]
             row = img_info["row"]
@@ -475,6 +501,18 @@ class DockerProvider:
                 size_bytes = max(0, int(inspect_rec["Size"]))
             if size_bytes == 0:
                 size_bytes = _parse_size_bytes(row.get("Size"))
+            unique_shared = unique_sizes.get(_short_image_id(iid))
+            if unique_shared is None:
+                without_unique += 1
+            else:
+                # The CLI rounds its sizes; never report more than the full image.
+                unique_bytes, shared_bytes = unique_shared
+                size_bytes = min(unique_bytes, size_bytes) if size_bytes else unique_bytes
+                if shared_bytes > 0:
+                    reason = (
+                        f"{reason}; {format_bytes(shared_bytes)} more is shared with "
+                        "other images"
+                    )
 
             created_raw = row.get("CreatedAt") or (
                 inspect_rec.get("Created") if inspect_rec is not None else ""
@@ -502,6 +540,12 @@ class DockerProvider:
                     undo=undo_hint,
                     category="docker",
                 )
+            )
+
+        if without_unique > 1:
+            ctx.warnings.append(
+                f"docker: unique size not available for {without_unique} images; "
+                "their sizes may count shared layers twice"
             )
 
         # Parse system df verbose / summary data for volume sizes and build cache.

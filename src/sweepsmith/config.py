@@ -11,10 +11,15 @@ import re
 import tomllib
 from typing import Any
 
+from sweepsmith.run import DEFAULT_TIMEOUT_SECONDS
+
 
 DEFAULT_HOT_HOURS = 3.0
 DEFAULT_WARM_DAYS = 3.0
 DEFAULT_IDLE_DAYS = 14.0
+DEFAULT_LSOF_TIMEOUT_SECONDS = DEFAULT_TIMEOUT_SECONDS
+MIN_LSOF_TIMEOUT_SECONDS = 1.0
+MAX_LSOF_TIMEOUT_SECONDS = 600.0
 
 ALLOWED_MACHINE_KEYS = frozenset(
     {
@@ -37,6 +42,7 @@ ALLOWED_MACHINE_KEYS = frozenset(
         "factory_artifact_roots",
         "backup_roots",
         "backup_exclude",
+        "lsof_timeout_seconds",
     }
 )
 ALLOWED_REPO_KEYS = frozenset({"keep", "outputs", "tmp_prefix", "owner"})
@@ -65,6 +71,7 @@ class MachineConfig:
     factory_artifact_roots: tuple[Path, ...] = ()
     backup_roots: tuple[Path, ...] = ()
     backup_exclude: tuple[Path, ...] = ()
+    lsof_timeout_seconds: float = DEFAULT_LSOF_TIMEOUT_SECONDS
 
 
 @dataclass(frozen=True)
@@ -328,6 +335,23 @@ def load_machine_config(
         else:
             _record_warning(warnings, f"machine config {cfg_path}: invalid exclude_file")
 
+    lsof_timeout_seconds = DEFAULT_LSOF_TIMEOUT_SECONDS
+    if "lsof_timeout_seconds" in data:
+        raw_limit = data["lsof_timeout_seconds"]
+        if (
+            not isinstance(raw_limit, bool)
+            and isinstance(raw_limit, (int, float))
+            and MIN_LSOF_TIMEOUT_SECONDS <= raw_limit <= MAX_LSOF_TIMEOUT_SECONDS
+        ):
+            lsof_timeout_seconds = float(raw_limit)
+        else:
+            _record_warning(
+                warnings,
+                f"machine config {cfg_path}: lsof_timeout_seconds must be a number from "
+                f"{MIN_LSOF_TIMEOUT_SECONDS:g} to {MAX_LSOF_TIMEOUT_SECONDS:g}, "
+                f"using {DEFAULT_LSOF_TIMEOUT_SECONDS:g}",
+            )
+
     return MachineConfig(
         roots=roots,
         protected=protected,
@@ -348,6 +372,7 @@ def load_machine_config(
         factory_artifact_roots=factory_artifact_roots,
         backup_roots=backup_roots,
         backup_exclude=backup_exclude,
+        lsof_timeout_seconds=lsof_timeout_seconds,
     )
 
 
@@ -602,7 +627,10 @@ __all__ = [
     "ALLOWED_REPO_KEYS",
     "DEFAULT_HOT_HOURS",
     "DEFAULT_IDLE_DAYS",
+    "DEFAULT_LSOF_TIMEOUT_SECONDS",
     "DEFAULT_WARM_DAYS",
+    "MAX_LSOF_TIMEOUT_SECONDS",
+    "MIN_LSOF_TIMEOUT_SECONDS",
     "MachineConfig",
     "RepoConfig",
     "default_machine_config_path",

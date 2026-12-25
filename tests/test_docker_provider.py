@@ -642,6 +642,69 @@ class TestDockerProvider(helpers.SandboxTestCase):
         for raw in argvs:
             self.assertTrue(is_allowed_argv(["docker", *raw]))
 
+    def _layered_images(self, sizes: list[dict[str, str]]) -> dict:
+        """Two made-up images on one 500 MB base layer: 700 MB and 600 MB, 800 MB on disk."""
+        images = [
+            {
+                "ID": "sha256:" + "a1" * 32,
+                "Repository": "demo-app",
+                "Tag": "1",
+                "SizeBytes": 700_000_000,
+                "CreatedAt": "2026-11-14T10:00:00Z",
+            },
+            {
+                "ID": "sha256:" + "b2" * 32,
+                "Repository": "demo-worker",
+                "Tag": "1",
+                "SizeBytes": 600_000_000,
+                "CreatedAt": "2026-11-14T10:00:00Z",
+            },
+        ]
+        for image, extra in zip(images, sizes, strict=True):
+            image.update(extra)
+        return {"containers": [], "images": images, "volumes": [], "build_cache": {}}
+
+    def test_image_sizes_are_unique_sizes_so_shared_layers_do_not_count_twice(self) -> None:
+        items, report, ctx = self._scan_docker(
+            state=self._layered_images(
+                [
+                    {"UniqueSize": "200MB", "SharedSize": "500MB"},
+                    {"UniqueSize": "100MB", "SharedSize": "500MB"},
+                ]
+            )
+        )
+        by_path = {it.path: it for it in items}
+        app = by_path["//docker/image/demo-app:1"]
+        self.assertEqual(app.size_bytes, 200_000_000)
+        self.assertEqual(by_path["//docker/image/demo-worker:1"].size_bytes, 100_000_000)
+        self.assertLessEqual(report.totals_by_category["docker"].bytes, 800_000_000)
+        self.assertIn("report only: Docker store", app.reason)
+        self.assertIn("more is shared with other images", app.reason)
+        self.assertEqual(report.report_only.count, 2)
+        self.assertFalse(any("shared layers" in w for w in ctx.warnings))
+
+        # A fully shared image owns nothing: "0B" is an answer, not a missing value.
+        items_zero, _, _ = self._scan_docker(
+            state=self._layered_images(
+                [
+                    {"UniqueSize": "0B", "SharedSize": "700MB"},
+                    {"UniqueSize": "100MB", "SharedSize": "500MB"},
+                ]
+            )
+        )
+        sizes = {it.path: it.size_bytes for it in items_zero}
+        self.assertEqual(sizes["//docker/image/demo-app:1"], 0)
+
+    def test_missing_unique_image_sizes_are_announced(self) -> None:
+        items, _, ctx = self._scan_docker(state=self._layered_images([{}, {}]))
+        self.assertEqual(
+            sorted(it.size_bytes for it in items if it.kind == "image"),
+            [600_000_000, 700_000_000],
+        )
+        self.assertTrue(
+            any("may count shared layers twice" in w for w in ctx.warnings), ctx.warnings
+        )
+
     def test_scan_all_preserves_virtual_refs_even_when_cwd_is_dotdir_under_home(self) -> None:
         dot_cwd = self.home / ".polyctl" / "worktree"
         dot_cwd.mkdir(parents=True)

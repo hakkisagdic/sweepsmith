@@ -55,6 +55,7 @@ class RunResult:
     ok: bool
     unsure: bool
     reason: str = ""
+    timed_out: bool = False
 
 
 def _has_docker_format(args: Sequence[str]) -> bool:
@@ -240,6 +241,7 @@ def run_readonly(
             ok=False,
             unsure=True,
             reason=f"{cmd_name} timed out after {timeout:g}s",
+            timed_out=True,
         )
     except OSError as exc:
         return RunResult(
@@ -348,6 +350,7 @@ def run_notify(
             ok=False,
             unsure=True,
             reason=f"{cmd_name} timed out after {timeout:g}s",
+            timed_out=True,
         )
     except OSError as exc:
         return RunResult(

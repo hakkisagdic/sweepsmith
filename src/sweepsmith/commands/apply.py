@@ -18,7 +18,11 @@ from sweepsmith.exclude import (
     exclude_from_args,
     report_exclude_error,
 )
-from sweepsmith.inuse import InUseChecker
+from sweepsmith.inuse import (
+    InUseChecker,
+    add_lsof_timeout_argument,
+    lsof_timeout_from_args,
+)
 from sweepsmith.model import ScanContext
 from sweepsmith.quarantine import (
     DEFAULT_MAX_GB,
@@ -92,7 +96,12 @@ def run_apply(args: argparse.Namespace) -> int:
 
     roots = resolve_scan_roots(args.roots, machine)
     runner = Runner()
-    inuse = InUseChecker(runner, home=home, roots=roots)
+    inuse = InUseChecker(
+        runner,
+        home=home,
+        roots=roots,
+        lsof_timeout=lsof_timeout_from_args(args, machine),
+    )
     try:
         exclude = exclude_from_args(args, home, machine)
     except ExcludeFileError as exc:
@@ -184,6 +193,7 @@ def register(parser: argparse.ArgumentParser) -> None:
         help="Emit JSON result to stdout instead of human-readable text.",
     )
     add_exclude_argument(parser)
+    add_lsof_timeout_argument(parser)
     parser.set_defaults(func=run_apply)
 
 

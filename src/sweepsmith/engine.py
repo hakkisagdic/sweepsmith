@@ -41,6 +41,8 @@ from sweepsmith.model import (
 )
 from sweepsmith.procstate import worktree_root_of
 
+SYMLINK_OUTSIDE_REASON = "symlink outside root"
+
 # Specific scannable subpaths inside ~/.* or ~/Library that are exempt from blanket protection.
 _SCANNABLE_HOME_SUBPATHS: tuple[tuple[str, ...], ...] = (
     (".cache", "uv"),
@@ -572,7 +574,7 @@ def evaluate_fs_candidate(
     symlink_flag = path.is_symlink() if is_symlink_entry is None else is_symlink_entry
     if "not_symlink" in prove and symlink_flag:
         if is_symlink_escaping(path, ctx.roots):
-            return make_keep("symlink outside root", final_cls=Cls.FOREIGN)
+            return make_keep(SYMLINK_OUTSIDE_REASON, final_cls=Cls.FOREIGN)
         return make_keep("symlink", final_cls=Cls.UNKNOWN)
 
     if "inside_root" in prove and not is_path_inside_roots(path, ctx.roots):
@@ -839,11 +841,16 @@ def scan_all(
                 item = _excluded_keep(item)
             results.append(item)
 
+    timeout_warning = getattr(getattr(ctx, "inuse", None), "timeout_warning", "")
+    if timeout_warning:
+        ctx.warnings.append(timeout_warning)
+
     results.sort(key=lambda it: (it.provider, it.path, it.id))
     return results
 
 
 __all__ = [
+    "SYMLINK_OUTSIDE_REASON",
     "WorktreeHotStatus",
     "can_descend",
     "category_for_kind",
