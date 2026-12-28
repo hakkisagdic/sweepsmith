@@ -2,8 +2,11 @@
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-28
+
 ### Added
 
+- Installable package with a `sweepsmith` console script, bundled rule packs in the wheel, GitHub Actions test and release workflows, and Trusted Publishing to PyPI.
 - Optional `backup-retention` rule pack (`--rules backup-retention`) and a rule `keep` field: per source file keep the newest, daily and weekly copies, verify sqlite/gzip copies, report only. New machine settings `backup_roots` and `backup_exclude`.
 - Optional `agent-factory` rule pack, selected with `--rules agent-factory` (test-framework temp folders, old agent run folders under `factory_artifact_roots`).
 - `--rules` on `scan`, `plan` and `apply` accepts a bundled pack name or a file path; an invalid value exits with 2.
@@ -18,6 +21,7 @@
 - The text report shows symbolic links that point outside the scan roots as one line per root with their number. `--json` and `--ndjson` still list each link.
 - Worktree folders whose `git worktree list` fails are measured instead of shown with size 0; a main repository (one with a `.git` folder) is not, because it can hold worktrees that are listed themselves. They stay `keep (unsure: ...)`.
 - Saved scans, the free-space log and the alarm state are created readable by the owner only (new folders `0700`, files `0600`). Existing files get the same mode the next time they are written; a link in place of such a file is written through and its target keeps its mode.
+- Require Python 3.12 or newer (`requires-python = ">=3.12"`); the test suite is documented and run for Python 3.12 to 3.15.
 
 ## 0.1.0 - 2026-11-22
 

@@ -4,9 +4,23 @@ Policy-driven workspace scanner for developer machines running multiple coding a
 
 It never deletes what you or your agents wrote. It identifies what a tool can rebuild, marks authored or uncertain items to keep, and reports everything in text or JSON before any action is ever taken.
 
+## Install
+
+Install the current `main` from GitHub with uv:
+
+```bash
+uv tool install git+https://github.com/hakkisagdic/sweepsmith
+```
+
+From PyPI (after the first release):
+
+```bash
+pip install sweepsmith
+```
+
 ## Design principles
 
-- **Zero external dependencies**: built purely on the Python 3.11+ standard library.
+- **Zero external dependencies**: built purely on the Python 3.12+ standard library.
 - **Read-only by default**: `sweepsmith scan`, `plan`, `review`, and `apply` (without `--yes`) inspect roots without modifying files, timestamps, or repositories.
 - **Safety classes**:
   - `regenerable`: dependency folders, build outputs, and caches that tools can rebuild.
@@ -37,33 +51,33 @@ Repo-bound filesystem rules in `src/sweepsmith/rules/default.toml` use `tier` an
 ## Usage
 
 ```bash
-PYTHONPATH=src python3 -m sweepsmith scan --root /path/to/workspace
-PYTHONPATH=src python3 -m sweepsmith scan --root /path/to/workspace --json
-PYTHONPATH=src python3 -m sweepsmith scan --root /path/to/workspace --ndjson  # one JSON object per line: meta, items, summary
-PYTHONPATH=src python3 -m sweepsmith scan --root /path/to/workspace --jobs 3 --budget-seconds 900 --fail-on-partial
-PYTHONPATH=src python3 -m sweepsmith scan --root /path/to/workspace --fail-over-gb 10
+sweepsmith scan --root /path/to/workspace
+sweepsmith scan --root /path/to/workspace --json
+sweepsmith scan --root /path/to/workspace --ndjson  # one JSON object per line: meta, items, summary
+sweepsmith scan --root /path/to/workspace --jobs 3 --budget-seconds 900 --fail-on-partial
+sweepsmith scan --root /path/to/workspace --fail-over-gb 10
 
 # Keep private folders out of the scan (names, path prefixes, trailing * = prefix; # comments)
-PYTHONPATH=src python3 -m sweepsmith scan --root /path/to/workspace --exclude-file /path/to/deny.txt
+sweepsmith scan --root /path/to/workspace --exclude-file /path/to/deny.txt
 
 # Read-only dry-run plan of actionable candidates (no changes are made)
-PYTHONPATH=src python3 -m sweepsmith plan --root /path/to/workspace
-PYTHONPATH=src python3 -m sweepsmith plan --root /path/to/workspace --category caches --min-size-mb 100 --min-age-days 14
-PYTHONPATH=src python3 -m sweepsmith plan --root /path/to/workspace --json
+sweepsmith plan --root /path/to/workspace
+sweepsmith plan --root /path/to/workspace --category caches --min-size-mb 100 --min-age-days 14
+sweepsmith plan --root /path/to/workspace --json
 
 # Read-only review of untracked, non-ignored files in git repos (output stays local; filenames may be sensitive)
-PYTHONPATH=src python3 -m sweepsmith review --root /path/to/workspace
-PYTHONPATH=src python3 -m sweepsmith review --root /path/to/workspace --json
+sweepsmith review --root /path/to/workspace
+sweepsmith review --root /path/to/workspace --json
 
 # Re-verify a JSON plan (dry-run by default; --yes quarantines on the same volume)
-PYTHONPATH=src python3 -m sweepsmith apply --plan plan.json --root /path/to/workspace
-PYTHONPATH=src python3 -m sweepsmith apply --plan plan.json --root /path/to/workspace --yes --max-gb 60
+sweepsmith apply --plan plan.json --root /path/to/workspace
+sweepsmith apply --plan plan.json --root /path/to/workspace --yes --max-gb 60
 
 # Restore a quarantined entry by manifest id (<YYYYmmdd-HHMMSS>/<n>) or original path
-PYTHONPATH=src python3 -m sweepsmith restore 20261122-050000/1
+sweepsmith restore 20261122-050000/1
 
 # Permanently purge expired entries inside quarantine (disabled by default; requires purge_enabled = true or --i-know-purge-deletes)
-PYTHONPATH=src python3 -m sweepsmith purge --older-than-hours 48 --i-know-purge-deletes
+sweepsmith purge --older-than-hours 48 --i-know-purge-deletes
 ```
 
 The text report counts symbolic links that point outside the scan roots in one line per root; `--json` and `--ndjson` list each one. They are never followed or changed.
@@ -128,4 +142,4 @@ backup_exclude = ["<backup parent folder>/backups/do-not-touch"]
 PYTHONPATH=src python3 -m unittest discover -s tests -t .
 ```
 
-Works on Python 3.12 to 3.15 (`tests/` is a package). The repository has no CI configuration and no test setting in `pyproject.toml`, so this is the one documented command.
+Works on Python 3.12 to 3.15 (`tests/` is a package). GitHub Actions runs this suite on every push to `main`, every pull request, and on demand (`.github/workflows/tests.yml`), so this is the one documented command.
