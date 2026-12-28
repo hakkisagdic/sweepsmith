@@ -25,7 +25,7 @@ from typing import Any
 PS_FORMAT = "pid=,ppid=,uid=,lstart=,etime=,time=,%cpu=,rss=,stat=,tty=,command="
 _PS_FIELDS = 14  # tokens before the command column (lstart is five tokens)
 
-NO_TTY = frozenset({"", "??", "-"})
+NO_TTY = frozenset({"", "?", "??", "-"})
 MAX_COMMAND_CHARS = 4096
 SHORT_COMMAND_CHARS = 100
 

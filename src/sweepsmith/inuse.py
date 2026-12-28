@@ -20,7 +20,7 @@ from sweepsmith.config import (
 )
 from sweepsmith.run import DEFAULT_TIMEOUT_SECONDS, Runner, RunResult
 
-PS_INUSE_ARGV = ("ps", "-ww", "-ax", "-o", "pid=,command=")
+PS_INUSE_ARGV = ("ps", "-ww", "-A", "-o", "pid=,command=")
 LSOF_CWD_ARGV = ("lsof", "-a", "-d", "cwd", "-Fpn")
 
 _BROAD_CONTAINERS = frozenset(

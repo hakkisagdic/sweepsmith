@@ -153,7 +153,7 @@ class TestInUse(helpers.SandboxTestCase):
         calls = 0
         expected_argvs = [
             ["lsof", "-nP", "-F", "n"],
-            ["ps", "-ww", "-ax", "-o", "pid=,command="],
+            ["ps", "-ww", "-A", "-o", "pid=,command="],
             ["lsof", "-a", "-d", "cwd", "-Fpn"],
         ]
 

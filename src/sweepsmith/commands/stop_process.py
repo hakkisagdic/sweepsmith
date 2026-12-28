@@ -172,7 +172,7 @@ def stop_processes(
     """Stop each pid in order. One Outcome and one ledger line per pid."""
     ledger_path.parent.mkdir(parents=True, exist_ok=True)
     ledger_path.open("a", encoding="utf-8").close()  # fail before any signal if unwritable
-    table_res = runner.run(["ps", "-ww", "-ax", "-o", PS_FORMAT])
+    table_res = runner.run(["ps", "-ww", "-A", "-o", PS_FORMAT])
     table = {p.pid: p for p in parse_ps(table_res.stdout)} if table_res.ok else None
 
     outcomes: list[Outcome] = []

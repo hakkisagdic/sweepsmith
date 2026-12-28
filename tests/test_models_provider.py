@@ -9,6 +9,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 try:
     import helpers
@@ -503,6 +504,19 @@ class TestModelsProvider(helpers.SandboxTestCase):
         payload = json.loads(proc.stdout)
         self.assertEqual(payload["summary"]["candidate_items"], 0)
         self.assertEqual(payload["totals_by_category"]["models"]["count"], 2)
+
+    def test_empty_path_does_not_fall_back_to_host_env_path(self) -> None:
+        with mock.patch.dict(os.environ, {"PATH": str(self.bin_dir)}):
+            items, _, ctx = self._scan_models(
+                roots=(self.work_dir,),
+                extra_env={"PATH": ""},
+            )
+        self.assertFalse(any(it.path.startswith("//ollama/") for it in items))
+        self.assertTrue(
+            any("ollama: not installed" in w for w in ctx.warnings),
+            ctx.warnings,
+        )
+        self.assertFalse(self.ollama_log_file.exists())
 
 
 if __name__ == "__main__":

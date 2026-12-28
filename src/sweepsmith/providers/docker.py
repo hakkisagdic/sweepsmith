@@ -333,8 +333,14 @@ class DockerProvider:
         return records_by_key, None
 
     def scan(self, ctx: ScanContext) -> Iterable[Item]:
-        path_env = ctx.env.get("PATH", "")
-        if shutil.which("docker", path=path_env or None) is None:
+        runner_env = getattr(ctx.runner, "env", None)
+        if runner_env is not None and "PATH" in runner_env:
+            path_env: str | None = runner_env["PATH"]
+        elif "PATH" in ctx.env:
+            path_env = ctx.env["PATH"]
+        else:
+            path_env = None
+        if path_env == "" or shutil.which("docker", path=path_env) is None:
             ctx.warnings.append("docker: not installed")
             return []
 

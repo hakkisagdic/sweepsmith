@@ -176,7 +176,7 @@ class TestDotFolderRootsReportOnlyAndHotWorktrees(helpers.SandboxTestCase):
     ) -> tuple[int, str, str]:
         env = dict(self.env)
         if bin_dir is not None:
-            env["PATH"] = f"{bin_dir}:/usr/bin:/bin"
+            env["PATH"] = f"{bin_dir}:{self.sys_bin}"
         if extra_env:
             env.update(extra_env)
         out = io.StringIO()
