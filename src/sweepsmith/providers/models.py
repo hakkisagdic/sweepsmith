@@ -380,8 +380,14 @@ def _read_ollama_store(ctx: ScanContext) -> dict[str, dict[str, int]] | None:
 
 
 def _scan_ollama(ctx: ScanContext) -> list[Item]:
-    path_env = ctx.env.get("PATH", "")
-    if shutil.which("ollama", path=path_env or None) is None:
+    runner_env = getattr(ctx.runner, "env", None)
+    if runner_env is not None and "PATH" in runner_env:
+        path_env: str | None = runner_env["PATH"]
+    elif "PATH" in ctx.env:
+        path_env = ctx.env["PATH"]
+    else:
+        path_env = None
+    if path_env == "" or shutil.which("ollama", path=path_env) is None:
         ctx.warnings.append("ollama: not installed")
         return []
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -148,6 +150,18 @@ class TestScanNdjson(helpers.SandboxTestCase):
         self.assertEqual(json.loads(lines[0])["type"], "meta")
         self.assertEqual(json.loads(lines[1])["type"], "summary")
         self.assertEqual(json.loads(lines[1])["summary"]["total_items"], 0)
+
+    def test_sandbox_path_isolates_system_bin_directories(self) -> None:
+        parts = self.env["PATH"].split(os.pathsep)
+        self.assertNotIn("/usr/bin", parts)
+        self.assertNotIn("/bin", parts)
+        self.assertIsNone(shutil.which("docker", path=self.env["PATH"]))
+        self.assertIsNone(shutil.which("ollama", path=self.env["PATH"]))
+        if shutil.which("git", path="/usr/bin:/bin") or shutil.which("git"):
+            git_path = shutil.which("git", path=self.env["PATH"])
+            self.assertIsNotNone(git_path)
+            assert git_path is not None
+            self.assertFalse(Path(git_path).is_relative_to(self.bin_dir))
 
 
 if __name__ == "__main__":

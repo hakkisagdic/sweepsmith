@@ -57,7 +57,7 @@ from sweepsmith.procstate import (
     worktree_root_of,
 )
 
-PS_ARGV = ("ps", "-ww", "-ax", "-o", PS_FORMAT)
+PS_ARGV = ("ps", "-ww", "-A", "-o", PS_FORMAT)
 LSOF_LISTEN_ARGV = ("lsof", "-iTCP", "-sTCP:LISTEN", "-nP", "-Fpn")
 JOB_DIRS_ENV = "SWEEPSMITH_JOB_DIRS"
 SESSION_ENV = "SWEEPSMITH_SESSION"
@@ -260,8 +260,14 @@ class ProcessesProvider:
         jobs, problems = load_job_records(dirs)
         launch: list[tuple[int | None, str]] = []
         programs: list[tuple[str, str]] = []
-        search_path = (getattr(ctx.runner, "env", None) or ctx.env).get("PATH")
-        if shutil.which("launchctl", path=search_path or None) is not None:
+        runner_env = getattr(ctx.runner, "env", None)
+        if runner_env is not None and "PATH" in runner_env:
+            search_path: str | None = runner_env["PATH"]
+        elif "PATH" in ctx.env:
+            search_path = ctx.env["PATH"]
+        else:
+            search_path = None
+        if search_path != "" and shutil.which("launchctl", path=search_path) is not None:
             res = ctx.runner.run(["launchctl", "list"], timeout=QUERY_TIMEOUT_SECONDS)
             if res.ok:
                 launch = parse_launchctl_list(res.stdout)

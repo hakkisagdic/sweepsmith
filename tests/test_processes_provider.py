@@ -16,6 +16,7 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 try:
     import fakeproc
@@ -298,6 +299,41 @@ class TestOrphans(ProcessTestCase):
         self.assertEqual(items[43002].verdict, Verdict.KEEP)
         self.assertIn("owner project wt-less still exists", items[43002].reason)
 
+    def test_empty_path_does_not_leak_host_launchctl(self) -> None:
+        cwd = self.orphan()
+        self.job("j", id="j", state="finished", cwd=str(cwd))
+        failing = self.fake.bin / "launchctl"
+        failing.write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
+        failing.chmod(0o755)
+        runner = Runner(timeout=20.0, env={"PATH": "", "FAKEPROC_DATA": str(self.fake.data)})
+        runner_with_bins = Runner(
+            timeout=20.0, env={"PATH": str(self.fake.bin), "FAKEPROC_DATA": str(self.fake.data)}
+        )
+        # Ensure we use fake ps/lsof while keeping host PATH containing self.fake.bin for leak check
+        def run_with_empty_path(argv, *, timeout=None, cwd=None):
+            return runner_with_bins.run(argv, timeout=timeout, cwd=cwd)
+
+        runner.run = run_with_empty_path  # type: ignore[method-assign]
+        ctx = ScanContext(
+            roots=(),
+            rules=(),
+            machine=MachineConfig(),
+            runner=runner,
+            inuse=InUseChecker(runner),
+            now=time.time(),
+            home=self.home,
+            state_dir=self.state_dir,
+            env={"PATH": ""},
+            warnings=[],
+        )
+        with mock.patch.dict(os.environ, {"PATH": str(self.fake.bin)}):
+            items = {
+                it.to_dict()["process"]["pid"]: it
+                for it in self.provider().scan(ctx)
+                if "process" in it.to_dict()
+            }
+        self.assertEqual(items[41001].verdict, Verdict.CANDIDATE)
+
     def test_ps_failure_gives_one_unsure_item(self) -> None:
         (self.fake.bin / "ps").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
         items = list(self.provider().scan(self.ctx()))
@@ -372,6 +408,58 @@ class TestRunawayAndDevServers(ProcessTestCase):
         self.job("done", id="session-9", state="finished", cwd=str(cwd))
         self.assertEqual(self.scan()[52003].verdict, Verdict.CANDIDATE)
 
+    def test_linux_question_mark_tty_is_no_tty_even_when_scanner_has_no_tty(self) -> None:
+        orphan_cwd = self.folder("linux-orphan")
+        spin_cwd = self.folder("linux-spin")
+        web_cwd = self.folder("linux-web")
+        started = "Fri Nov 20 08:00:00 2026"
+        snap0 = [
+            fakeproc.ps_row(ME, 1, "python3 -m unittest", elapsed=60, tty="?", started=started),
+            fakeproc.ps_row(53001, 1, "python3 worker.py", elapsed=3600, tty="?", started=started),
+            fakeproc.ps_row(
+                53002, 5, "python3 spin.py", elapsed=1800, cputime=1700, cpu=95, tty="?", started=started
+            ),
+            fakeproc.ps_row(
+                53003, 5, "node vite", elapsed=8 * 3600, cputime=20, tty="?", started=started
+            ),
+            fakeproc.ps_row(
+                53004, 5, "python3 busy_tty.py", elapsed=1800, cputime=1700, cpu=95, tty="pts/1", started=started
+            ),
+        ]
+        snap1 = [
+            fakeproc.ps_row(ME, 1, "python3 -m unittest", elapsed=63, tty="?", started=started),
+            fakeproc.ps_row(53001, 1, "python3 worker.py", elapsed=3603, tty="?", started=started),
+            fakeproc.ps_row(
+                53002, 5, "python3 spin.py", elapsed=1803, cputime=1703, cpu=95, tty="?", started=started
+            ),
+            fakeproc.ps_row(
+                53003, 5, "node vite", elapsed=8 * 3600 + 3, cputime=20, tty="?", started=started
+            ),
+            fakeproc.ps_row(
+                53004, 5, "python3 busy_tty.py", elapsed=1803, cputime=1703, cpu=95, tty="pts/1", started=started
+            ),
+        ]
+        self.fake.set_ps(snap0, snap1)
+        self.fake.set_lsof(
+            {53001: str(orphan_cwd), 53002: str(spin_cwd), 53003: str(web_cwd), 53004: str(spin_cwd)},
+            {53003: [5173]},
+        )
+        items = self.scan()
+        self.assertEqual(items[53001].to_dict()["process"]["kind"], "orphan")
+        self.assertEqual(items[53002].to_dict()["process"]["kind"], "runaway")
+        self.assertEqual(items[53003].to_dict()["process"]["kind"], "dev-server")
+        self.assertNotIn(53004, items)
+
+        # Same real Linux TTY (pts/0 == pts/0) is still excluded
+        self.fake.set_ps(
+            [
+                fakeproc.ps_row(ME, 1, "python3 -m unittest", elapsed=60, tty="pts/0", started=started),
+                fakeproc.ps_row(53005, 1, "python3 sibling.py", elapsed=3600, tty="pts/0", started=started),
+            ]
+        )
+        self.fake.set_lsof({53005: str(orphan_cwd)}, {})
+        self.assertEqual(self.scan(), {})
+
 
 class TestNoSecretsAndReadOnly(ProcessTestCase):
     def test_p10_command_secrets_never_reach_the_report(self) -> None:
@@ -442,6 +530,20 @@ class TestParsingAndAllowlist(unittest.TestCase):
         self.assertEqual(row.command, "/bin/x --flag value")
         self.assertEqual(parse_ps("garbage line\n"), [])
 
+    def test_parse_ps_linux_procps_format(self) -> None:
+        text = (
+            "  8920      1  1000 Mon Dec 28 03:08:40 2026       00:02 00:00:03  0.0  1234 Ss   ?        /usr/bin/python3 -c pass\n"
+            "  8921   8920  1000 Mon Dec 28 03:08:40 2026       00:02 00:00:03  0.0  1234 Rl+  pts/0    node server.js\n"
+        )
+        rows = parse_ps(text)
+        self.assertEqual(len(rows), 2)
+        self.assertFalse(rows[0].has_tty)
+        self.assertEqual(rows[0].tty, "?")
+        self.assertEqual(rows[0].cputime_s, 3.0)
+        self.assertTrue(rows[1].has_tty)
+        self.assertEqual(rows[1].tty, "pts/0")
+        self.assertEqual(rows[1].cputime_s, 3.0)
+
     def test_time_formats(self) -> None:
         self.assertEqual(parse_etime("1-02:03:04"), 93784)
         self.assertEqual(parse_etime("05:09"), 309)
@@ -464,6 +566,7 @@ class TestParsingAndAllowlist(unittest.TestCase):
     def test_run_allowlist_has_the_read_only_forms_and_refuses_the_rest(self) -> None:
         allowed = [
             ["ps", "-ww", "-ax", "-o", PS_FORMAT],
+            ["ps", "-ww", "-A", "-o", PS_FORMAT],
             ["ps", "-ww", "-p", "123", "-o", PS_FORMAT],
             ["launchctl", "list"],
             ["lsof", "-a", "-p", "1,2", "-d", "cwd", "-Fpn"],
@@ -497,7 +600,7 @@ class TestRealProcesses(ProcessTestCase):
     """The test starts its own processes; the provider reads them with the real tools."""
 
     def real_scan(self, **kwargs: object):
-        provider = ProcessesProvider(sample_seconds=1.0, **kwargs)  # type: ignore[arg-type]
+        provider = ProcessesProvider(sample_seconds=1.1, **kwargs)  # type: ignore[arg-type]
         return self.scan(provider, runner=Runner(timeout=30.0))
 
     def scan_until(self, pid: int, attempts: int = 5, **kwargs: object):

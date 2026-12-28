@@ -227,6 +227,7 @@ class SandboxTestCase(unittest.TestCase):
         self.state_dir = self.tmp / "state"
         self.config_dir = self.tmp / "config"
         self.bin_dir = self.tmp / "bin"
+        self.sys_bin = self.tmp / "sys-bin"
         self.work_dir = self.tmp / "work"
         self.tmpdir = self.tmp / "tmpdir"
 
@@ -235,10 +236,16 @@ class SandboxTestCase(unittest.TestCase):
             self.state_dir,
             self.config_dir,
             self.bin_dir,
+            self.sys_bin,
             self.work_dir,
             self.tmpdir,
         ):
             directory.mkdir(parents=True, exist_ok=True)
+
+        for tool in ("git", "sh", "env"):
+            resolved = shutil.which(tool, path="/usr/bin:/bin") or shutil.which(tool)
+            if resolved:
+                os.symlink(resolved, self.sys_bin / tool)
 
         py = sys.executable
         _write_executable(self.bin_dir / "lsof", _FAKE_LSOF_SCRIPT.format(python=py))
@@ -249,7 +256,7 @@ class SandboxTestCase(unittest.TestCase):
 
         self.now = time.time()
         self.env: dict[str, str] = {
-            "PATH": f"{self.bin_dir}:/usr/bin:/bin",
+            "PATH": f"{self.bin_dir}:{self.sys_bin}",
             "HOME": str(self.home),
             "TMPDIR": str(self.tmpdir),
             "SWEEPSMITH_HOME": str(self.home),
