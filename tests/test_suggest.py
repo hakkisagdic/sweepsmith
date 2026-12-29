@@ -210,6 +210,12 @@ class TestNeverSuggested(FakeMacTestCase):
         self.assertEqual(self.paths(found), {str(caches / "x")})
         self.assertGreaterEqual(len(found["left"]), len(stay))
 
+    def test_the_saved_states_of_an_editor_in_a_cache_folder_stay(self) -> None:
+        self.put(self.home / "Library/Caches/JetBrains/Idea2026.3/caches/x", 5)
+        self.assertIn(str(self.home / "Library/Caches/JetBrains"), self.paths(self.suggest()))
+        self.put(self.home / "Library/Caches/JetBrains/Idea2026.3/LocalHistory/changes", 1)
+        self.assertNotIn(str(self.home / "Library/Caches/JetBrains"), self.paths(self.suggest()))
+
     def test_a_folder_with_keys_or_conversations_inside_stays(self) -> None:
         cases = {
             "holds-key": "deep/er/id_ed25519",

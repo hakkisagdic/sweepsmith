@@ -435,6 +435,9 @@ class NeverGuard:
         """For `measure`: True for an entry that forbids moving the folder around it."""
         if is_secret_name(name) or is_chat_inside(parent, name):
             return True
+        if name == "LocalHistory":
+            # Editors of JetBrains keep every saved state of a person's files here, in a cache folder.
+            return True
         for listed in (self.owner_list, self.exclude):
             if listed and listed.matches_name(name):
                 return True
