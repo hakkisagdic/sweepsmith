@@ -95,7 +95,7 @@ def run_apply(args: argparse.Namespace) -> int:
     warnings.extend(loaded_rules.errors)
 
     roots = resolve_scan_roots(args.roots, machine)
-    runner = Runner()
+    runner = Runner(timeout=machine.command_timeout_seconds)
     inuse = InUseChecker(
         runner,
         home=home,

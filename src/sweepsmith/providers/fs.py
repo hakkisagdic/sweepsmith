@@ -61,6 +61,7 @@ class _PendingCandidate:
     tier: str | None = None
     keep: KeepSpec | None = None
     size_hint: int | None = None
+    standalone: bool = False
 
 
 def _measure_du_bytes(path: Path, ctx: ScanContext) -> tuple[int | None, str | None]:
@@ -125,6 +126,16 @@ def _measure_du_batch(
 
     path_strs = [os.fspath(p) for p in paths]
     res = ctx.runner.run(["du", "-skP", "--", *path_strs])
+    if getattr(res, "timed_out", False) and len(paths) > 1:
+        # One time limit for many large folders is not a verdict on each of them.
+        sizes: dict[str, tuple[int | None, str | None]] = {}
+        for path, path_str in zip(paths, path_strs, strict=True):
+            sizes[path_str] = (
+                (None, "budget exceeded")
+                if _deadline_exceeded(ctx)
+                else _measure_du_bytes(path, ctx)
+            )
+        return sizes
     if res.returncode is None:
         reason = res.reason or "du failed"
         return {p: (None, reason) for p in path_strs}
@@ -620,6 +631,7 @@ class FsProvider:
                     tier=cand.tier,
                     force_keep_reason=force_reason,
                     report_candidate=cand.keep is not None,
+                    standalone=cand.standalone,
                     candidate_reason=(
                         "backup beyond retention" if cand.keep is not None else "stale and unused"
                     ),
@@ -910,6 +922,7 @@ class FsProvider:
                         tier=rule.tier,
                         keep=rule.keep,
                         size_hint=lstat.st_size if rule.keep is not None else None,
+                        standalone=rule.roots_from == "factory_artifact_roots",
                     )
                 )
                 continue

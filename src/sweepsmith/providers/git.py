@@ -304,7 +304,9 @@ def _evaluate_worktree(
         or (main_repo_cfg.owner if main_repo_cfg is not None else None)
     )
 
-    inuse_status = ctx.inuse.check(display_wt)
+    # A worktree is a unit of its own: a process standing in the folder that holds the
+    # worktrees (or in the main repository around them) does not use this one.
+    inuse_status = ctx.inuse.check(display_wt, scope=display_wt)
     status_res = inspect_worktree_status(
         wt.path,
         ctx.rules,  # type: ignore[arg-type]

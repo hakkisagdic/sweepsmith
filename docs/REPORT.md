@@ -79,7 +79,7 @@ Each symbolic link that points outside the scan roots is an item with `verdict =
 
 ## Time limit of the in-use check
 
-`--lsof-timeout SECONDS` or `lsof_timeout_seconds` in `machine.toml` sets how long each `lsof` call of the in-use check may take (1 to 600, default 10; the flag wins). A flag value outside the range exits with code 2; a machine value outside the range gives a warning and the default is used. When the limit is reached, items that need the check are kept with `reason = "unsure: lsof did not answer in N s (timed out)"` and `warnings` holds one message. `plan --json` has no `warnings` key and prints that message on stderr.
+`--lsof-timeout SECONDS` or `lsof_timeout_seconds` in `machine.toml` sets how long each `lsof` call of the in-use check may take (1 to 600, default 10; the flag wins). A flag value outside the range exits with code 2; a machine value outside the range gives a warning and the default is used. `command_timeout_seconds` in `machine.toml` (same range and default) is the limit of every other command. When the `lsof` limit is reached, items that need the check are kept with `reason = "unsure: lsof did not answer in N s (timed out)"` and `warnings` holds one message. `plan --json` has no `warnings` key and prints that message on stderr.
 
 ## Excluded items (`--exclude-file`)
 

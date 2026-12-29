@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import sys
 import tempfile
 import threading
 from bisect import bisect_left
@@ -46,6 +47,7 @@ _BROAD_CONTAINERS = frozenset(
     }
 )
 _MACOS_VAR_FOLDERS_RE = re.compile(r"^/var/folders/[^/]+/[^/]+(?:/[TC0])?$")
+_LSOF_ESCAPE_RE = re.compile(r"(?:\\x[0-9a-fA-F]{2})+")
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,25 @@ def normalize_open_path(raw: Path | str) -> str:
     if norm.startswith("/private/"):
         return norm[len("/private") :]
     return norm
+
+
+def _fold(text: str) -> str:
+    """Case-fold on macOS, whose default volumes are case-insensitive."""
+    return text.casefold() if sys.platform == "darwin" else text
+
+
+def _lsof_names(raw: str) -> tuple[str, ...]:
+    """The name as printed, plus its decoded form.
+
+    Without a UTF-8 locale (a launchd job, for example) `lsof` prints every non-ASCII byte
+    as ``\\xNN``; the raw text would never match the folder it belongs to.
+    """
+    if "\\x" not in raw:
+        return (raw,)
+    decoded = _LSOF_ESCAPE_RE.sub(
+        lambda m: bytes.fromhex(m.group(0).replace("\\x", "")).decode("utf-8", "replace"), raw
+    )
+    return (raw, decoded)
 
 
 def under_open(target: Path | str, open_paths: Iterable[str]) -> bool:
@@ -104,19 +125,40 @@ def _extract_command_paths(command: str) -> list[str]:
     return paths
 
 
-def _parse_ps_commands(stdout: str, *, skip_pid: int) -> list[tuple[int, list[str]]]:
-    rows: list[tuple[int, list[str]]] = []
+def _extract_relative_paths(command: str, cwd: str) -> list[str]:
+    """Paths below ``cwd`` that a command line names relative to it (``job.py runs/a``)."""
+    if not cwd or cwd == "/":
+        return []
+    paths: list[str] = []
+    for raw_tok in command.split():
+        tok = raw_tok.strip("\"'")
+        if "=" in tok:
+            tok = tok.split("=", 1)[1].strip("\"'")
+        if not tok or tok.startswith(("-", "/", "~")) or "://" in tok:
+            continue
+        norm = normalize_open_path(cwd + "/" + tok)
+        if norm.startswith(cwd + "/"):
+            paths.append(norm)
+    return paths
+
+
+def _names_path(command: str, path: str) -> bool:
+    """True when the command line holds this very path, quoted, with spaces or before a ``;``."""
+    pos = command.find(path)
+    while pos != -1:
+        following = command[pos + len(path) : pos + len(path) + 1]
+        if not (following.isalnum() or following in ("_", "-", ".", "+", "@", "~", "%")):
+            return True
+        pos = command.find(path, pos + 1)
+    return False
+
+
+def _ps_commands(stdout: str, *, skip_pid: int) -> list[tuple[int, str]]:
+    rows: list[tuple[int, str]] = []
     for line in stdout.splitlines():
         parts = line.strip().split(None, 1)
-        if not parts or not parts[0].isdigit():
-            continue
-        pid = int(parts[0])
-        if pid == skip_pid:
-            continue
-        cmd = parts[1] if len(parts) > 1 else ""
-        cmd_paths = _extract_command_paths(cmd)
-        if cmd_paths:
-            rows.append((pid, cmd_paths))
+        if len(parts) == 2 and parts[0].isdigit() and int(parts[0]) != skip_pid:
+            rows.append((int(parts[0]), parts[1]))
     return rows
 
 
@@ -128,10 +170,11 @@ def _parse_lsof_cwds(stdout: str, *, skip_pid: int) -> list[tuple[int, str]]:
         if line.startswith("p") and line[1:].isdigit():
             pid = int(line[1:])
         elif line.startswith("n/") and pid is not None and pid != skip_pid and pid not in seen_pids:
-            norm = normalize_open_path(line[1:])
-            if norm:
-                seen_pids.add(pid)
-                rows.append((pid, norm))
+            for name in _lsof_names(line[1:]):
+                norm = normalize_open_path(name)
+                if norm:
+                    seen_pids.add(pid)
+                    rows.append((pid, norm))
     return rows
 
 
@@ -148,6 +191,8 @@ class InUseChecker:
         lsof_timeout: float | None = None,
     ) -> None:
         self._runner = runner
+        self._home = home
+        self._roots = tuple(roots)
         self._lsof_timeout = lsof_timeout
         # Set when lsof reached its time limit; scan_all adds it to the report warnings.
         self.timeout_warning: str = ""
@@ -162,7 +207,7 @@ class InUseChecker:
                 val = runner_env.get(env_key, "")
                 if val.startswith("/"):
                     self._extra_broad.add(normalize_open_path(val))
-        for root in roots:
+        for root in self._roots:
             norm_root = normalize_open_path(root)
             if norm_root:
                 self._extra_broad.add(norm_root)
@@ -172,7 +217,21 @@ class InUseChecker:
         self._unsure_reason: str = ""
         self._open_set: set[str] = set()
         self._open_sorted: list[str] = []
+        # (path, pid, source, protects what lies below it), in reporting order.
         self._proc_uses: list[tuple[str, int, str, bool]] = []
+        self._use_paths: list[tuple[str, int]] = []
+        self._uses_at: dict[str, list[int]] = {}
+        self._commands: list[tuple[int, str]] = []
+
+    def refreshed(self) -> InUseChecker:
+        """A checker with the same settings that takes a new snapshot."""
+        return InUseChecker(
+            self._runner,
+            home=self._home,
+            roots=self._roots,
+            self_pid=self._self_pid,
+            lsof_timeout=self._lsof_timeout,
+        )
 
     def _is_broad_container(self, norm_path: str) -> bool:
         if norm_path in _BROAD_CONTAINERS or norm_path in self._extra_broad:
@@ -233,64 +292,137 @@ class InUseChecker:
                 continue
             if not line.startswith("n") or len(line) <= 1:
                 continue
-            raw_path = line[1:]
-            if not raw_path.startswith("/"):
+            if not line.startswith("n/"):
                 continue
-            norm = normalize_open_path(raw_path)
-            if norm:
-                paths.add(norm)
+            for name in _lsof_names(line[1:]):
+                norm = normalize_open_path(name)
+                if norm:
+                    paths.add(_fold(norm))
         self._open_set = paths
         self._open_sorted = sorted(paths)
 
         seen_uses: set[tuple[str, str]] = set()
         uses: list[tuple[str, int, str, bool]] = []
-        for pid, cwd_path in sorted(_parse_lsof_cwds(cwd_res.stdout, skip_pid=self._self_pid)):
-            key = (cwd_path, "cwd")
-            if key not in seen_uses:
-                seen_uses.add(key)
-                uses.append((cwd_path, pid, "cwd", not self._is_broad_container(cwd_path)))
 
-        for pid, cmd_paths in sorted(_parse_ps_commands(ps_res.stdout, skip_pid=self._self_pid)):
-            for cmd_path in cmd_paths:
-                key = (cmd_path, "command line")
-                if key not in seen_uses:
-                    seen_uses.add(key)
-                    uses.append(
-                        (cmd_path, pid, "command line", not self._is_broad_container(cmd_path))
-                    )
+        def add_use(path: str, pid: int, source: str, *, protects_below: bool) -> None:
+            if (path, source) not in seen_uses:
+                seen_uses.add((path, source))
+                uses.append((path, pid, source, protects_below))
+
+        cwd_rows = sorted(_parse_lsof_cwds(cwd_res.stdout, skip_pid=self._self_pid))
+        for pid, cwd_path in cwd_rows:
+            add_use(cwd_path, pid, "cwd", protects_below=not self._is_broad_container(cwd_path))
+
+        cwds = dict(cwd_rows)
+        commands = sorted(_ps_commands(ps_res.stdout, skip_pid=self._self_pid))
+        for pid, command in commands:
+            for cmd_path in _extract_command_paths(command):
+                add_use(
+                    cmd_path,
+                    pid,
+                    "command line",
+                    protects_below=not self._is_broad_container(cmd_path),
+                )
+            for rel_path in _extract_relative_paths(command, cwds.get(pid, "")):
+                # A guess from a bare word: it keeps the folder it names, nothing below it.
+                add_use(rel_path, pid, "command line", protects_below=False)
+        self._commands = [(pid, _fold(command)) for pid, command in commands]
         self._proc_uses = uses
+        self._use_paths = sorted((_fold(use[0]), idx) for idx, use in enumerate(uses))
+        self._uses_at = {}
+        for idx, use in enumerate(uses):
+            self._uses_at.setdefault(_fold(use[0]), []).append(idx)
 
-    def check(self, target: Path | str) -> InUseStatus:
-        """Check whether target, an ancestor, or a descendant is open or used by a process."""
+    @staticmethod
+    def _forms(path: Path | str) -> tuple[str, ...]:
+        """The path as written and with symlinks resolved, the way `lsof` reports it."""
+        norm = normalize_open_path(path)
+        if not norm:
+            return ()
+        forms = [norm]
+        if norm.startswith("/") and not norm.startswith("//"):
+            try:
+                forms.append(normalize_open_path(os.path.realpath(norm)))
+            except (OSError, ValueError):
+                pass
+        return tuple(dict.fromkeys(_fold(form) for form in forms))
+
+    def _uses_in(self, target: str) -> list[int]:
+        """Indexes of process uses that are target itself or lie beneath it."""
+        found = list(self._uses_at.get(target, ()))
+        prefix = "/" if target == "/" else target + "/"
+        pos = bisect_left(self._use_paths, (prefix, -1))
+        while pos < len(self._use_paths) and self._use_paths[pos][0].startswith(prefix):
+            found.append(self._use_paths[pos][1])
+            pos += 1
+        return found
+
+    def _uses_above(self, target: str, scope: str | None) -> list[int]:
+        """Indexes of process uses in a folder above target, no higher than scope."""
+        found: list[int] = []
+        current = target
+        while current != scope:
+            parent = os.path.dirname(current)
+            if parent == current:
+                break
+            current = parent
+            found.extend(idx for idx in self._uses_at.get(current, ()) if self._proc_uses[idx][3])
+        return found
+
+    def check(self, target: Path | str, *, scope: Path | str | None = None) -> InUseStatus:
+        """Check whether target or anything beneath it is open or used by a process.
+
+        A process that stands in a folder above target (or names one) also counts, because
+        a build started in a project uses that project's dependency folders. ``scope`` limits
+        this to folders at or below it: pass the project the target belongs to, or target
+        itself when it is a unit of its own (a run folder, a worktree), so that a process
+        standing in the shared parent does not mark every folder beside each other as used.
+        """
         self._ensure_loaded()
         if self._unsure_reason:
             return InUseStatus(in_use=False, unsure=True, reason=self._unsure_reason)
 
-        norm_target = normalize_open_path(target)
-        if not norm_target:
-            return InUseStatus(in_use=False, unsure=False)
+        forms = self._forms(target)
+        scope_forms: tuple[str | None, ...] = (None,)
+        if scope is not None:
+            scope_forms = self._forms(scope) or (None,)
 
-        prefix = "/" if norm_target == "/" else norm_target + "/"
-        for proc_path, pid, source, allow_descendants in self._proc_uses:
-            if proc_path == norm_target or proc_path.startswith(prefix):
-                return InUseStatus(
-                    in_use=True,
-                    unsure=False,
-                    reason=f"used by running process {pid} ({source})",
-                )
-            if allow_descendants and norm_target.startswith(proc_path + "/"):
-                return InUseStatus(
-                    in_use=True,
-                    unsure=False,
-                    reason=f"used by running process {pid} ({source})",
-                )
+        found: list[int] = []
+        for form in forms:
+            found.extend(self._uses_in(form))
+            # The scope in the same spelling as this form; a scope that is not above the
+            # target limits nothing, so every folder above counts (keep rather than guess).
+            limit = next(
+                (
+                    sc
+                    for sc in scope_forms
+                    if sc is not None and (form == sc or form.startswith(sc.rstrip("/") + "/"))
+                ),
+                None,
+            )
+            found.extend(self._uses_above(form, limit))
+        if found:
+            _, pid, source, _ = self._proc_uses[min(found)]
+            return InUseStatus(
+                in_use=True,
+                unsure=False,
+                reason=f"used by running process {pid} ({source})",
+            )
 
-        if norm_target in self._open_set:
-            return InUseStatus(in_use=True, unsure=False, reason="open handle on path")
-
-        idx = bisect_left(self._open_sorted, prefix)
-        if idx < len(self._open_sorted) and self._open_sorted[idx].startswith(prefix):
-            return InUseStatus(in_use=True, unsure=False, reason="open handle under path")
+        for form in forms:
+            for pid, command in self._commands:
+                if form != "/" and _names_path(command, form):
+                    return InUseStatus(
+                        in_use=True,
+                        unsure=False,
+                        reason=f"used by running process {pid} (command line)",
+                    )
+            if form in self._open_set:
+                return InUseStatus(in_use=True, unsure=False, reason="open handle on path")
+            prefix = "/" if form == "/" else form + "/"
+            idx = bisect_left(self._open_sorted, prefix)
+            if idx < len(self._open_sorted) and self._open_sorted[idx].startswith(prefix):
+                return InUseStatus(in_use=True, unsure=False, reason="open handle under path")
 
         return InUseStatus(in_use=False, unsure=False)
 
@@ -300,20 +432,18 @@ class InUseChecker:
         if self._unsure_reason:
             return InUseStatus(in_use=False, unsure=True, reason=self._unsure_reason)
 
-        norm_target = normalize_open_path(target)
-        if not norm_target:
-            return InUseStatus(in_use=False, unsure=False)
-
-        prefix = "/" if norm_target == "/" else norm_target + "/"
-        for proc_path, pid, source, _ in self._proc_uses:
-            if source == "cwd" and (
-                proc_path == norm_target or proc_path.startswith(prefix)
-            ):
-                return InUseStatus(
-                    in_use=True,
-                    unsure=False,
-                    reason=f"worktree in use by running process {pid} (cwd)",
-                )
+        found = [
+            idx
+            for form in self._forms(target)
+            for idx in self._uses_in(form)
+            if self._proc_uses[idx][2] == "cwd"
+        ]
+        if found:
+            return InUseStatus(
+                in_use=True,
+                unsure=False,
+                reason=f"worktree in use by running process {self._proc_uses[min(found)][1]} (cwd)",
+            )
         return InUseStatus(in_use=False, unsure=False)
 
 

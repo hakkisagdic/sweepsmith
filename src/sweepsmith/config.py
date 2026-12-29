@@ -20,6 +20,7 @@ DEFAULT_IDLE_DAYS = 14.0
 DEFAULT_LSOF_TIMEOUT_SECONDS = DEFAULT_TIMEOUT_SECONDS
 MIN_LSOF_TIMEOUT_SECONDS = 1.0
 MAX_LSOF_TIMEOUT_SECONDS = 600.0
+DEFAULT_COMMAND_TIMEOUT_SECONDS = DEFAULT_TIMEOUT_SECONDS
 
 ALLOWED_MACHINE_KEYS = frozenset(
     {
@@ -43,6 +44,7 @@ ALLOWED_MACHINE_KEYS = frozenset(
         "backup_roots",
         "backup_exclude",
         "lsof_timeout_seconds",
+        "command_timeout_seconds",
     }
 )
 ALLOWED_REPO_KEYS = frozenset({"keep", "outputs", "tmp_prefix", "owner"})
@@ -72,6 +74,7 @@ class MachineConfig:
     backup_roots: tuple[Path, ...] = ()
     backup_exclude: tuple[Path, ...] = ()
     lsof_timeout_seconds: float = DEFAULT_LSOF_TIMEOUT_SECONDS
+    command_timeout_seconds: float = DEFAULT_COMMAND_TIMEOUT_SECONDS
 
 
 @dataclass(frozen=True)
@@ -126,6 +129,30 @@ def _parse_non_negative_machine_float(
     _record_warning(
         warnings,
         f"machine config {cfg_path}: invalid {field_name}, using {default:g}",
+    )
+    return default
+
+
+def _parse_time_limit(
+    data: dict[str, Any],
+    key: str,
+    default: float,
+    cfg_path: Path,
+    warnings: list[str] | None,
+) -> float:
+    if key not in data:
+        return default
+    raw = data[key]
+    if (
+        not isinstance(raw, bool)
+        and isinstance(raw, (int, float))
+        and MIN_LSOF_TIMEOUT_SECONDS <= raw <= MAX_LSOF_TIMEOUT_SECONDS
+    ):
+        return float(raw)
+    _record_warning(
+        warnings,
+        f"machine config {cfg_path}: {key} must be a number from "
+        f"{MIN_LSOF_TIMEOUT_SECONDS:g} to {MAX_LSOF_TIMEOUT_SECONDS:g}, using {default:g}",
     )
     return default
 
@@ -335,22 +362,12 @@ def load_machine_config(
         else:
             _record_warning(warnings, f"machine config {cfg_path}: invalid exclude_file")
 
-    lsof_timeout_seconds = DEFAULT_LSOF_TIMEOUT_SECONDS
-    if "lsof_timeout_seconds" in data:
-        raw_limit = data["lsof_timeout_seconds"]
-        if (
-            not isinstance(raw_limit, bool)
-            and isinstance(raw_limit, (int, float))
-            and MIN_LSOF_TIMEOUT_SECONDS <= raw_limit <= MAX_LSOF_TIMEOUT_SECONDS
-        ):
-            lsof_timeout_seconds = float(raw_limit)
-        else:
-            _record_warning(
-                warnings,
-                f"machine config {cfg_path}: lsof_timeout_seconds must be a number from "
-                f"{MIN_LSOF_TIMEOUT_SECONDS:g} to {MAX_LSOF_TIMEOUT_SECONDS:g}, "
-                f"using {DEFAULT_LSOF_TIMEOUT_SECONDS:g}",
-            )
+    lsof_timeout_seconds = _parse_time_limit(
+        data, "lsof_timeout_seconds", DEFAULT_LSOF_TIMEOUT_SECONDS, cfg_path, warnings
+    )
+    command_timeout_seconds = _parse_time_limit(
+        data, "command_timeout_seconds", DEFAULT_COMMAND_TIMEOUT_SECONDS, cfg_path, warnings
+    )
 
     return MachineConfig(
         roots=roots,
@@ -373,6 +390,7 @@ def load_machine_config(
         backup_roots=backup_roots,
         backup_exclude=backup_exclude,
         lsof_timeout_seconds=lsof_timeout_seconds,
+        command_timeout_seconds=command_timeout_seconds,
     )
 
 

@@ -14,6 +14,7 @@ from time import monotonic as _monotonic
 
 from sweepsmith.activity import (
     check_git_ignored,
+    find_repo_root,
     repo_activity,
 )
 from sweepsmith.config import (
@@ -30,6 +31,7 @@ from sweepsmith.detect import (
     normalize_fs_path,
 )
 from sweepsmith.exclude import EXCLUDED_REASON
+from sweepsmith.gitstate import WORKTREE_FLAG_ORDER
 from sweepsmith.model import (
     ActionKind,
     ActionSpec,
@@ -40,6 +42,7 @@ from sweepsmith.model import (
     make_item_id,
 )
 from sweepsmith.procstate import worktree_root_of
+from sweepsmith.wholefolder import inspect_whole_folder
 
 SYMLINK_OUTSIDE_REASON = "symlink outside root"
 
@@ -492,6 +495,54 @@ def _get_worktree_hot_status(
     return status
 
 
+def _project_root_of(path: Path) -> Path | None:
+    """Nearest repository or worktree around path; a submodule belongs to its superproject."""
+    root = find_repo_root(path)
+    while root is not None:
+        marker = root / ".git"
+        try:
+            if not marker.is_file():
+                return root
+            with open(marker, "rb") as fh:
+                target = fh.read(4096).decode("utf-8", "replace").replace("\\", "/")
+        except OSError:
+            return root
+        if "/.git/modules/" not in target and "/modules/" not in target.partition(".git")[2]:
+            return root
+        outer = find_repo_root(root)
+        if outer is None:
+            return root
+        root = outer
+    return None
+
+
+def _inuse_scope(path: Path, kind: str, *, standalone: bool) -> Path | None:
+    """Highest folder in which a standing process still counts as using path.
+
+    A run folder is a unit of its own. Everything else belongs to its project: a dev server
+    started in the project uses the dependency folders below it, while a process standing
+    above the project says nothing about it. Outside a project only temp and scratch folders
+    are units; for the rest (None) a process in any folder above still counts.
+    """
+    if standalone:
+        return path
+    project = _project_root_of(path)
+    if project is not None:
+        return project
+    return path if kind in ("temp", "scratch") else None
+
+
+def _is_whole_folder(path: Path, cls: Cls, kind: str, rule_id: str | None) -> bool:
+    """True for folders that may hold somebody's work and would be moved as a whole.
+
+    These are the authored ones and the temp folders matched only by a configured name
+    prefix. What a tool rebuilds (dependencies, builds, test-framework temp) is not.
+    """
+    if cls != Cls.AUTHORED and not (kind == "temp" and rule_id is None):
+        return False
+    return path.is_dir() and not path.is_symlink()
+
+
 def evaluate_fs_candidate(
     *,
     path: Path,
@@ -517,8 +568,12 @@ def evaluate_fs_candidate(
     force_keep_reason: str | None = None,
     report_candidate: bool = False,
     candidate_reason: str = "stale and unused",
+    standalone: bool = False,
 ) -> Item:
-    """Apply safety proofs, unsure fail-closed checks, repo keeps, and thresholds."""
+    """Apply safety proofs, unsure fail-closed checks, repo keeps, and thresholds.
+
+    ``standalone`` marks a folder that is a unit of its own (one run folder among many).
+    """
     path_str = os.fspath(path)
     item_id = make_item_id("fs", kind, path_str)
     category = category_for_kind(kind)
@@ -584,7 +639,7 @@ def evaluate_fs_candidate(
         return make_keep("missing marker", final_cls=Cls.UNKNOWN)
 
     if "not_open" in prove:
-        status = ctx.inuse.check(path)
+        status = ctx.inuse.check(path, scope=_inuse_scope(path, kind, standalone=standalone))
         if status.unsure:
             return make_keep(f"unsure: {status.reason}")
         if status.in_use:
@@ -688,6 +743,15 @@ def evaluate_fs_candidate(
     if matched_report_only is not None:
         return make_keep(f"report only: {matched_report_only}")
 
+    if _is_whole_folder(path, cls, kind, rule_id):
+        evidence = inspect_whole_folder(path, ctx)
+        if evidence.newest_mtime is not None:
+            age_days = max(0.0, min(age_days, (ctx.now - evidence.newest_mtime) / 86400.0))
+        if evidence.keep_reason is not None:
+            return make_keep(evidence.keep_reason)
+        if age_days < min_age_days:
+            return make_keep(f"recent inside ({age_days:.1f}d < {min_age_days:g}d)")
+
     return Item(
         id=item_id,
         provider="fs",
@@ -777,6 +841,53 @@ def _run_provider(provider: object, ctx: ScanContext, *, shared: bool) -> _Provi
     )
 
 
+_INUSE_PROVIDERS = frozenset({"fs", "git"})
+
+
+def _needs_inuse(providers: Sequence[object]) -> bool:
+    return any(_provider_name(p) in _INUSE_PROVIDERS for p in providers)
+
+
+def _recheck_candidates(items: list[Item], ctx: ScanContext) -> tuple[list[Item], str]:
+    """Judge every file and worktree candidate against a second, new process snapshot.
+
+    Sizing large folders can take minutes, and the first snapshot is older than that. A
+    process that has started in a candidate since then keeps it. Nothing becomes a candidate
+    here. Returns the items and the new snapshot's time-limit warning, if any.
+    """
+    refreshed = getattr(getattr(ctx, "inuse", None), "refreshed", None)
+    if not callable(refreshed) or not any(
+        it.verdict == Verdict.CANDIDATE and it.provider in _INUSE_PROVIDERS for it in items
+    ):
+        return items, ""
+    checker = refreshed()
+    checked: list[Item] = []
+    for item in items:
+        if item.verdict == Verdict.CANDIDATE and item.provider in _INUSE_PROVIDERS:
+            path = Path(item.path)
+            own = item.provider == "git" or item.cls == Cls.AUTHORED
+            status = checker.check(path, scope=_inuse_scope(path, item.kind, standalone=own))
+            if status.unsure:
+                item = _kept(item, f"unsure: {status.reason}")
+            elif status.in_use:
+                item = _kept(item, f"in use: {status.reason}", in_use=True)
+        checked.append(item)
+    return checked, checker.timeout_warning
+
+
+def _kept(item: Item, reason: str, *, in_use: bool = False) -> Item:
+    changes: dict[str, object] = {
+        "verdict": Verdict.KEEP,
+        "reason": reason,
+        "action": ActionSpec(ActionKind.REPORT),
+    }
+    if in_use and hasattr(item, "in_use"):
+        flags = {*getattr(item, "flags", ()), "in-use"}
+        changes["in_use"] = True
+        changes["flags"] = tuple(name for name in WORKTREE_FLAG_ORDER if name in flags)
+    return dataclasses.replace(item, **changes)  # type: ignore[arg-type]
+
+
 def scan_all(
     ctx: ScanContext,
     providers: Sequence[object] | None = None,
@@ -808,6 +919,11 @@ def scan_all(
     )
     runs: list[_ProviderRun]
     if concurrent:
+        # Take the process snapshot before the providers start their own `du` and `git`
+        # commands: those name the scanned folders, which would then look used.
+        preload = getattr(getattr(ctx, "inuse", None), "preload", None)
+        if callable(preload) and _needs_inuse(active_providers):
+            preload()
         with ThreadPoolExecutor(
             max_workers=len(active_providers), thread_name_prefix="sweepsmith-provider"
         ) as pool:
@@ -841,7 +957,10 @@ def scan_all(
                 item = _excluded_keep(item)
             results.append(item)
 
-    timeout_warning = getattr(getattr(ctx, "inuse", None), "timeout_warning", "")
+    results, recheck_warning = _recheck_candidates(results, ctx)
+    timeout_warning = (
+        getattr(getattr(ctx, "inuse", None), "timeout_warning", "") or recheck_warning
+    )
     if timeout_warning:
         ctx.warnings.append(timeout_warning)
 

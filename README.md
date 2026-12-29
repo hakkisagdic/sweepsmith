@@ -27,9 +27,23 @@ pip install sweepsmith
   - `authored`: logs, scratch folders, or user artifacts that are never deleted automatically.
   - `foreign`: items owned by another user, session, or unlabelled external source.
   - `unknown`: anything unclassified, treated safely as keep.
-- **Unsure means keep**: if `lsof` or `du` fails or times out, affected paths become `keep (unsure: <reason>)`. On a busy machine give `lsof` more time with `--lsof-timeout SECONDS` (`scan`, `plan`, `apply`) or `lsof_timeout_seconds = 60` in `machine.toml` (1 to 600, default 10; the flag wins).
+- **Unsure means keep**: if `lsof` or `du` fails or times out, affected paths become `keep (unsure: <reason>)`. On a busy machine give `lsof` more time with `--lsof-timeout SECONDS` (`scan`, `plan`, `apply`) or `lsof_timeout_seconds = 60` in `machine.toml` (1 to 600, default 10; the flag wins). `command_timeout_seconds` (same range and default) is the limit of every other command, such as `du` on a folder with many files.
+- **In use means used**: a folder is in use when a process stands in it or below it, names it on its command line, or holds a file in it open. A process that stands in a folder above counts only inside the same project (a dev server uses the project's `node_modules`); it never holds a run folder or a worktree. Candidates are checked a second time against a new process list at the end of the scan.
+- **No unfinished work**: see [Folders moved as a whole](#folders-moved-as-a-whole).
 - **Private state files**: saved scans, the free-space log and the alarm state are created readable by the owner only (new folders `0700`, files `0600`).
 - **Protected paths**: dotfiles, credentials, `.git`, `.env*`, and system keychains are never candidates.
+
+## Folders moved as a whole
+
+Authored folders (run folders, scratch, logs) and temp folders matched by a `temp_prefixes` name are looked through before they can be candidates. Any of these keeps the folder:
+
+- a repository inside, at any depth, with uncommitted, staged or untracked changes, ignored files that no tool rebuilds, a stash, a commit that was not pushed, or a commit, branch or tag that is not in the default branch;
+- a repository that other worktrees are linked to, a locked worktree, or a bare repository;
+- a configured root, a protected path, the state folder or an excluded path inside;
+- anything inside that is newer than the rule's `min_age_days`;
+- anything that cannot be read (`unsure: ...`), including a repository without a remote default branch.
+
+A `git clone --shared` copy that holds no object of its own cannot lose a commit, so only its changed files count. Folders of a test framework (`pytest-of-*` and the like) are rebuilt by running the tests and are not looked through.
 
 ## Rules & Activity Tiers
 
@@ -106,8 +120,8 @@ sweepsmith apply --rules agent-factory --plan plan.json
 The pack has three rules:
 
 - Test-framework temp folders (`pytest-of-*`, `vitest-*`, `jest_*`): `regenerable`, at least 2 days old, nothing open inside.
-- Agent run artifacts: folders directly inside the roots listed in `factory_artifact_roots` that are at least 14 days old. Class `authored`, action `quarantine` (reversible with `restore`).
-- Worktrees of merged branches have no rule here: the git provider already judges them (merged, pushed, clean, 24 h evidence) and reports them itself.
+- Agent run artifacts: folders directly inside the roots listed in `factory_artifact_roots` that are at least 14 days old and hold no unfinished work. Class `authored`: `scan` and `plan` list them, `apply` never moves them. Move the listed folders yourself, for example to the Trash.
+- Worktrees of merged branches have no rule here: the git provider already judges them (merged, pushed, clean, 24 h evidence) and reports them itself, also inside a run root. `apply` does not move worktrees either.
 
 `factory_artifact_roots` has no default. Set it in `machine.toml`; the roots must lie inside the scan roots:
 

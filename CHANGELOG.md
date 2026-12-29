@@ -13,6 +13,8 @@
 - `factory_artifact_roots` machine setting (no default) and a `roots_from` rule key.
 - `--lsof-timeout` on `scan`, `plan` and `apply`, and the `lsof_timeout_seconds` machine setting (1 to 600 seconds, default 10). When `lsof` does not answer in time, the items are kept, their reason names the limit, and a warning says how to raise it.
 - Hugging Face cache folders found anywhere under a scan root are reported, not only the standard hub folders.
+- Folders that would be moved as a whole (authored folders and `temp_prefixes` folders) are looked through first. A repository inside with uncommitted, unpushed or unlanded work, a configured root, a protected or an excluded path, or anything newer than the rule's age keeps the folder.
+- `command_timeout_seconds` machine setting (1 to 600 seconds, default 10): the time limit of every command except `lsof`.
 
 ### Changed
 
@@ -22,6 +24,17 @@
 - Worktree folders whose `git worktree list` fails are measured instead of shown with size 0; a main repository (one with a `.git` folder) is not, because it can hold worktrees that are listed themselves. They stay `keep (unsure: ...)`.
 - Saved scans, the free-space log and the alarm state are created readable by the owner only (new folders `0700`, files `0600`). Existing files get the same mode the next time they are written; a link in place of such a file is written through and its target keeps its mode.
 - Require Python 3.12 or newer (`requires-python = ">=3.12"`); the test suite is documented and run for Python 3.12 to 3.15.
+- A worktree directly inside a `factory_artifact_roots` folder gets one verdict, from the git provider; the run-artifact rule keeps it.
+- When one `du` call for many folders reaches its time limit, the folders are measured one by one.
+- Candidates are checked against a second process list at the end of the scan.
+
+### Fixed
+
+- A process standing in a folder above no longer marks every run folder, worktree or project below it as used. Above a folder, only a process inside the same project counts.
+- The scan no longer takes its own `du` and `git` commands for users of the scanned folders.
+- The in-use check matches a folder that is named relative to a process's folder, quoted, with spaces or before a `;`, reached through a symbolic link, spelled in another case on macOS, or printed by `lsof` with `\xNN` escapes (no UTF-8 locale).
+- Untracked files count even when the user's git settings hide them.
+- README: `apply` never moves folders of class `authored`.
 
 ## 0.1.0 - 2026-11-22
 

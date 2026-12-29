@@ -644,6 +644,9 @@ def inspect_worktree_status(
             "status",
             "--porcelain",
             "--ignored=matching",
+            # The user's git settings may hide untracked files or submodule changes.
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
             "-z",
         ]
     )

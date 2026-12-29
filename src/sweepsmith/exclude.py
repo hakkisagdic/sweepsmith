@@ -87,6 +87,22 @@ class ExcludeList:
                         return True
         return False
 
+    def matches_name(self, name: str) -> bool:
+        """Return True if a name entry matches this one path segment."""
+        folded = _fold(name)
+        return any(folded == _fold(n) for n in self.names) or any(
+            folded.startswith(_fold(p)) for p in self.name_prefixes
+        )
+
+    def reaches_into(self, folder: Path | str) -> bool:
+        """Return True if a path entry lies inside folder."""
+        entries = [_fold(p) for p in (*self.paths, *self.path_prefixes)]
+        for form in _path_forms(folder):
+            prefix = _fold(form).rstrip("/") + "/"
+            if any(entry.startswith(prefix) for entry in entries):
+                return True
+        return False
+
 
 def parse_exclude_lines(lines: Iterable[str], *, home: Path) -> ExcludeList:
     """Parse exclude entries from text lines."""

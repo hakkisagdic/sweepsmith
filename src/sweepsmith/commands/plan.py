@@ -202,7 +202,7 @@ def run_plan(args: argparse.Namespace) -> int:
 
     roots = resolve_scan_roots(args.roots, machine)
 
-    runner = Runner()
+    runner = Runner(timeout=machine.command_timeout_seconds)
     inuse = InUseChecker(
         runner,
         home=home,
