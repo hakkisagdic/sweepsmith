@@ -790,7 +790,7 @@ class TestAnswer(FakeMacTestCase):
             for other in (tail.lower(), tail.upper(), unicodedata.normalize("NFD", tail))
         ]
         self.assertTrue(self._offered(folder))
-        self.answer("--decline", str(self.found["lines"][0]["number"]), "--yes")
+        self.answer("--decline", str(self.number_of(self.found, folder)), "--yes")
         for spelled in spellings:
             with self.subTest(refused=spelled):
                 file = self.state_dir / "suggestions" / "declined.jsonl"
@@ -824,10 +824,11 @@ class TestAnswer(FakeMacTestCase):
         if not other.exists():
             self.skipTest("this disk tells the two names apart")
         self._offered(folder)
-        self.answer("--decline", str(self.found["lines"][0]["number"]), "--yes")
+        self.answer("--decline", str(self.number_of(self.found, folder)), "--yes")
         for path in (other, other.parent, other / "PART"):
             self.assertEqual(self._offered(path), [], path)
         self.assertEqual(self.sweep("answer", "--allow-again", str(folder)).returncode, 0)
+        self.assertTrue(self._offered(other))
         self.write_machine(never_suggest=["~/Work/Önbellek Şeyi"])
         for path in (other, other / "PART"):
             self.assertEqual(self._offered(path), [], path)
