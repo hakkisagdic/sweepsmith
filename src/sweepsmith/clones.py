@@ -39,13 +39,11 @@ KEEP, ASK, PUSH, NOW = "keep", "ask", "push-first", "now"
 _HANGS = {KEEP: "keep-in", ASK: "ask-in", PUSH: "push-in"}
 _ORDER = {NOW: 0, PUSH: 1, ASK: 2, KEEP: 3}
 DAY = 86400.0
-MIB = 1024 * 1024
 REMOTE_TIMEOUT = 45.0
 GIT_TIMEOUT = 120.0
 _ARGS_AT_ONCE = 4000    # object names in one command line
 _TEXT_MAX = 1024 * 1024
-DATA_ROW_BYTES = MIB    # smaller files are only counted
-DATA_ROWS_MAX = 100     # rows of one clone
+LOCAL_ROWS_MAX = 500    # lines of files that are only here, for one clone
 
 _DATA_SUFFIXES = (
     ".db", ".sqlite", ".sqlite3", ".sql", ".dump", ".bak", ".csv", ".tsv", ".xlsx", ".xls", ".parquet",
@@ -83,6 +81,7 @@ REASONS: dict[str, tuple[str, str, str]] = {
     "keep-in": (KEEP, "{what}, which hangs on it, stays", "ona bağlı {what} kalıyor"),
     "ask-in": (ASK, "{what}, which hangs on it, needs an answer", "ona bağlı {what} için karar gerekiyor"),
     "push-in": (PUSH, "{what}, which hangs on it, is not on origin yet", "ona bağlı {what} önce gönderilecek"),
+    "many": (KEEP, "{what} local entries, too many to list", "tek tek yazılamayacak kadar çok ({what}) yerel öğe"),
     "origin?": (KEEP, "its origin gave no answer", "GitHub'daki asıl depo cevap vermedi"),
     "locked": (KEEP, "a locked checkout", "kilitli çalışma kopyası"),
     "under-way": (KEEP, "a merge, rebase or lock is open", "yarıda birleştirme ya da kilit var"),
@@ -748,7 +747,7 @@ class CloneScan:
                 times += _mtime(full)
             elif not entry.secrets and not entry.data_files:
                 others += 1
-            if entry.secrets or entry.data_files or (entry.bytes or 0) >= DATA_ROW_BYTES:
+            if entry.secrets or entry.data_files or xy == "!!":
                 row.data_bytes += entry.bytes or 0
                 data.append(entry)
         for code, value in (("changed", row.changed), ("untracked", row.untracked), ("secret", row.secrets),
@@ -764,8 +763,10 @@ class CloneScan:
             age = (self.ctx.now - row.last_work) / DAY
             if age < self.active_days:
                 row.add("recent", max(0, int(age)))
+        if len(data) > LOCAL_ROWS_MAX:
+            row.add("many", len(data))
         data.sort(key=lambda one: (one.kind != "secret", -(one.bytes or 0)))
-        return data[:DATA_ROWS_MAX], inner
+        return data[:LOCAL_ROWS_MAX], inner
 
     def _commit_time(self, path: str) -> list[float]:
         got = self._git(path, "log", "-1", "--format=%ct")

@@ -30,10 +30,10 @@ _WORDS = {
 _COLUMNS = {
     "en": ("ok", "suggestion", "kind", "path", "bytes", "remote", "ours", "branch", "copies", "unpushed",
            "local_branches", "local_tags", "stash", "changed", "untracked", "local_bytes", "data_files",
-           "secrets", "checkouts", "last_work", "belongs_to", "why"),
+           "secrets", "checkouts", "last_work", "belongs_to", "codes", "why"),
     "tr": ("onay", "oneri", "tur", "yol", "bayt", "uzak", "bizim", "dal", "kopya", "gonderilmemis",
            "yerel_dal", "yerel_etiket", "stash", "degisen", "izlenmeyen", "yalniz_burada_bayt", "veri_dosyasi",
-           "anahtar", "bagli_kopya", "son_is", "ait", "neden"),
+           "anahtar", "bagli_kopya", "son_is", "ait", "kod", "neden"),
 }
 _KINDS_TR = {
     "clone": "klon", "bare": "çıplak-klon", "checkout": "çalışma-kopyası", "folder": "klasör",
@@ -54,7 +54,8 @@ def _fields(row: Row, lang: str) -> list[object]:
     kind, ours = (_KINDS_TR[row.kind], _YES_TR[row.ours]) if lang == "tr" else (row.kind, row.ours)
     return ["", _WORDS[lang][row.suggestion], kind, row.path, row.bytes, row.remote, ours, row.branch,
             row.copies or "", row.unpushed, row.branches, row.tags, row.stash, row.changed, row.untracked,
-            row.data_bytes, row.data_files, row.secrets, row.checkouts, day, row.parent, row.why(lang)]
+            row.data_bytes, row.data_files, row.secrets, row.checkouts, day, row.parent,
+            ",".join(dict.fromkeys(code for code, _ in row.reasons)), row.why(lang)]
 
 
 def summary(rows: Sequence[Row], lang: str) -> list[str]:

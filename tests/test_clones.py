@@ -219,10 +219,20 @@ class TestAsk(ClonesTestCase):
         self.assertEqual((row["suggestion"], row["secrets"]), ("ask", "1"))
         for text in ("1 files with keys", "2 data files", "1 ignored entries"):
             self.assertIn(text, row["why"])
+        self.assertEqual(row["codes"], "secret,data,ignored")
         self.assertEqual(found[str(repo / ".env")]["kind"], "secret")
+        self.assertEqual(found[str(repo / "keep.txt")]["kind"], "local")
         self.assertEqual(found[str(repo / "orders.db")]["kind"], "data")
         self.assertEqual(found[str(repo / "local")]["belongs_to"], str(repo))
         self.assertNotIn("must-not-be-shown", self.out.read_text(encoding="utf-8"))
+
+    def test_more_local_entries_than_the_list_can_hold(self) -> None:
+        repo = self.clone("shop")
+        for number in range(501):
+            (repo / f"{number}.db").write_bytes(b"x")
+        row = self.row(repo)
+        self.assertEqual(row["suggestion"], "keep")
+        self.assertIn("501 local entries", row["why"])
 
     def test_key_in_a_new_folder_is_seen(self) -> None:
         repo = self.clone("shop")
