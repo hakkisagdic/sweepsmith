@@ -100,6 +100,48 @@ The text report counts symbolic links that point outside the scan roots in one l
 
 Sizes of Docker images and Ollama models are what removing that one image or model would free; [docs/REPORT.md](docs/REPORT.md#sizes-of-shared-data) explains how shared data is counted.
 
+## Suggestions a person can answer (`suggest`, `answer`)
+
+`scan` and `plan` speak to scripts. `sweepsmith suggest` speaks to the owner of the machine: a numbered list of at most ten lines, in English or Turkish (`--lang tr`), that can be sent as a message and answered with "1, 3, 5".
+
+```text
+Clean-up suggestions, list 1f0c5a7e: 3 lines, up to 9.4 GB back once the Trash is emptied. Until then what was moved can be put back.
+1. Homebrew cache (~/Library/Caches/Homebrew): 6.1 GB back, last used 12 Dec. Without it: the app builds it again, slower the first time. Safe.
+2. Data of the removed app com.example.player (~/Library): 3.1 GB back, last used 2 Aug. Without it: its settings are gone if you install it again. Your call.
+3. Copies Chrome made of itself (16) (…/X/com.google.Chrome.code_sign_clone): 210 MB back (26.4 GB is shared, not freed), last used 28 Dec. Without it: the browser makes a new one when it needs it. Safe.
+Not suggested: 41. Trash: 12.0 GB. Stray processes: 3, 1.2 GB of memory (not stopped).
+Which ones should go? Example: "1, 3". For one you never want to see again: "not 2".
+```
+
+```bash
+sweepsmith suggest --lang tr                      # the list; asks nothing, removes nothing
+sweepsmith suggest --full                         # every line, its command, and what was left out and why
+sweepsmith answer 1f0c5a7e --approve "1, 3" --decline "2"          # a trial
+sweepsmith answer 1f0c5a7e --approve "1, 3" --decline "2" --yes    # acts
+sweepsmith answer --allow-again NAME              # forget a refusal
+```
+
+- **Real gain.** The number is what only these files hold. Blocks shared with an APFS clone or a hard link elsewhere are shown apart, because removing one copy does not free them. Local snapshots are not looked at: they can hold space longer.
+- **Safe or your call.** "Safe" means: a tool or an app builds it again, everything was measured, and nothing has it open. One unanswered check is enough to make it "your call". What cannot go to the Trash (a Docker image, a brew package) is never "safe"; `answer` prints its command and does not run it.
+- **Small gains** (below `suggest_low_gain_gb`, default 1) become one line per kind, after the others.
+- **An answer belongs to one list.** It names the list's id. Only the last list takes answers, for `suggest_valid_days` (default 7); until it is answered, `suggest` shows the same list again (`--new` makes a new one). Before anything moves, each path is judged again: the same folder, still not in use, nothing written since the list, no unfinished work and no key inside.
+- **Refused lines** are remembered and not suggested again.
+- **Never suggested**, whoever proposes it: keys, password stores and `.env` files; conversations of coding agents, chat apps and mail; Documents, Downloads, Photos and the other personal folders; whole system folders; Docker volumes; anything an inventory calls the only copy; the paths and names in `never_suggest`, `protected` and `exclude_file` (a name also covers a model, an image or a branch that is called so). A folder with one of these inside stays too. `suggest` stops with exit code 2 when `machine.toml` has a key or a value it does not understand, so that a misspelled `never_suggest` cannot go unnoticed.
+
+Where the suggestions come from: the normal scan (`--rules` can be repeated); on a Mac also app caches, the user's temp folder, copies browsers make of themselves, data of removed apps and idle iOS simulators; JSON inventories of your own tools ([format](docs/REPORT.md#inventory-files)); and, when it is installed, [Mole](https://github.com/tw93/mole) as a separate program. Sweepsmith asks Mole for `mo --version`, `mo analyze --json` and, with `mole_preview = true`, `mo clean --dry-run`. Every other command line of Mole is refused in code, because its `clean`, `purge` and `installer` delete for good. What Mole or an inventory says is a claim: each path is measured and judged here.
+
+```toml
+trash_cmd = ["/usr/bin/trash"]          # the program that moves paths to the Trash (needed for --yes)
+never_suggest = ["photos-archive*", "~/Work/only-copy"]
+suggest_handled = ["~/.cache/uv"]        # another job cleans these already
+suggest_inventories = ["~/reports/unused.json"]
+suggest_language = "tr"
+mole_preview = true
+
+[suggest_inventory_kinds]                # names of your inventory -> kinds known here
+"brew-formula" = "tool"
+```
+
 ## Reversible Quarantine (`apply`, `restore`, `purge`)
 
 - **`sweepsmith apply --plan <file|->`**: dry-run by default. Re-scans and re-verifies every planned entry right before moving (still exists, still a `regenerable` candidate with `rmtree`/`quarantine` action, not open in `lsof`, not a symlink, same volume). Atomically renames items into `<state-dir>/quarantine/<YYYYmmdd-HHMMSS>/<n>` without copying across volumes, appends `<state-dir>/quarantine/manifest.jsonl` and `<state-dir>/ledger.jsonl`, caps bytes moved per run with `--max-gb` (default `60`), and uses `<state-dir>/quarantine.lock` to prevent concurrent runs. Exit codes: `0` ok, `1` lock refused, `2` bad args/plan, `4` partial (one or more items skipped).

@@ -48,8 +48,11 @@ def _is_bare_repo(names: set[str]) -> bool:
     return {"HEAD", "objects", "refs"} <= names
 
 
-def _walk(folder: Path, ctx: ScanContext) -> _Walk:
-    """Find every repository below folder and the newest mtime, without following symlinks."""
+def _walk(folder: Path, ctx: ScanContext, *, bare_ok: bool = False) -> _Walk:
+    """Find every repository below folder and the newest mtime, without following symlinks.
+
+    ``bare_ok``: package managers keep bare repositories in their caches, so there one says nothing.
+    """
     exclude = getattr(ctx, "exclude", None)
     deadline = getattr(ctx, "deadline", None)
     repos: list[Path] = []
@@ -86,6 +89,8 @@ def _walk(folder: Path, ctx: ScanContext) -> _Walk:
         if ".git" in names:
             repos.append(current)
         elif _is_bare_repo(names):
+            if bare_ok:
+                continue
             return _Walk(newest, (), "holds a bare git repository")
         stack.extend(subdirs)
     return _Walk(newest, tuple(sorted(repos)))
@@ -275,6 +280,47 @@ def changed_since(folder: Path, ctx: Any) -> str | None:
     return None
 
 
+def _has_remote(repo: Path) -> bool:
+    try:
+        return '[remote "' in (repo / ".git" / "config").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+
+
+def inspect_cache_folder(folder: Path, ctx: Any) -> tuple[str | None, str]:
+    """(why a cache must stay, what is not known about it): a repository inside can be somebody's work.
+
+    A tool's own clone often has no branch that git could compare, so a question without an answer
+    keeps only a repository that has no other home; for the rest it is passed on.
+    """
+    walk = _walk(folder, ctx, bare_ok=True)
+    if walk.keep_reason is not None:
+        return walk.keep_reason, ""
+    unknown = ""
+    for repo in walk.repos:
+        reason = _unfinished_work(repo, ctx)
+        if reason is None:
+            continue
+        if not reason.startswith("unsure"):
+            return reason, ""
+        if not _has_remote(repo):
+            return "holds a repository that has no remote", ""
+        unknown = unknown or reason
+    return None, unknown
+
+
+def inspect_checkout(folder: Path, ctx: Any) -> str | None:
+    """Why `git worktree remove` would lose something: it deletes ignored files without a word."""
+    status = inspect_worktree_status(folder, ctx.rules, None, ctx.runner)
+    if status.unsure_reason is not None:
+        return f"unsure: {status.unsure_reason}"
+    if status.has_dirty or status.has_untracked:
+        return "holds uncommitted changes"
+    if status.ignored_blockers:
+        return "holds ignored files that no tool rebuilds"
+    return None
+
+
 def inspect_whole_folder(folder: Path, ctx: Any) -> FolderEvidence:
     """Judge a folder that would be moved as a whole; see the module text."""
     if _contains_configured_path(folder, ctx):
@@ -298,4 +344,5 @@ def inspect_whole_folder(folder: Path, ctx: Any) -> FolderEvidence:
     return FolderEvidence(walk.newest_mtime)
 
 
-__all__ = ["MAX_WALK_ENTRIES", "FolderEvidence", "changed_since", "inspect_whole_folder"]
+__all__ = ["MAX_WALK_ENTRIES", "FolderEvidence", "changed_since", "inspect_cache_folder",
+           "inspect_checkout", "inspect_whole_folder"]

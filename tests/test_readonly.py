@@ -211,6 +211,14 @@ class TestReadOnlyAndCli(helpers.SandboxTestCase):
             "sweepsmith/commands/alarm.py",
             "sweepsmith/gitstate.py",
             "sweepsmith/providers/git.py",
+            # Suggestions name the Trash to the reader and read `trash_cmd`; they hold no mover.
+            "sweepsmith/answers.py",
+            "sweepsmith/messages.py",
+            "sweepsmith/neversuggest.py",
+            "sweepsmith/proposals.py",
+            "sweepsmith/suggest.py",
+            "sweepsmith/commands/answer.py",
+            "sweepsmith/commands/suggest.py",
         }
 
         for path in src_files:

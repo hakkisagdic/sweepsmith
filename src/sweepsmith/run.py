@@ -158,12 +158,13 @@ def _is_allowed_docker(args: Sequence[str]) -> bool:
     return False
 
 
+# Mole's `clean`, `purge` and `installer` delete for good, so only these exact command lines pass:
+# one more word (`clean --dry-run --whitelist`) could mean something else in another version.
+_MO_READ_ONLY = (("--version",), ("analyze", "--json"), ("clean", "--dry-run"))
+
+
 def _is_allowed_mo(args: Sequence[str]) -> bool:
-    if args == ["--version"] or args == ("--version",):
-        return True
-    if len(args) >= 2 and args[0] == "clean" and "--dry-run" in args[1:]:
-        return True
-    return False
+    return tuple(args) in _MO_READ_ONLY
 
 
 def _is_allowed_ps(args: Sequence[str]) -> bool:
@@ -251,6 +252,7 @@ def run_readonly(
             timeout=timeout,
             env=run_env,
             cwd=str(cwd) if cwd is not None else None,
+            stdin=subprocess.DEVNULL,
             shell=False,
             check=False,
         )
@@ -407,12 +409,46 @@ def run_notify(
     )
 
 
+_FORBIDDEN_MOVER_BASENAMES = frozenset(
+    {"rm", "rmdir", "unlink", "srm", "shred", "find", "mo", "mole", "sudo", "sh", "bash", "zsh", "env"}
+)
+
+
+def is_allowed_mover(argv: Sequence[str]) -> bool:
+    """True for an absolute program (with fixed arguments) that may be asked to move paths."""
+    if not argv or not all(isinstance(part, str) and part and "\x00" not in part for part in argv):
+        return False
+    program = Path(argv[0])
+    return (
+        program.is_absolute()
+        and ".." not in program.parts
+        and program.name.lower() not in _FORBIDDEN_MOVER_BASENAMES
+    )
+
+
+def run_mover(
+    argv: Sequence[str],
+    paths: Sequence[str],
+    *,
+    timeout: float,
+    env: Mapping[str, str] | None = None,
+) -> RunResult:
+    """Ask the configured program to move absolute paths away (it must keep a way back)."""
+    if not is_allowed_mover(argv):
+        raise DisallowedCommandError(f"mover refused: {list(argv)!r}")
+    if not paths or not all(p.startswith("/") and "\x00" not in p for p in paths):
+        raise DisallowedCommandError("a mover takes absolute paths only")
+    return run_notify([*argv, *paths], timeout=timeout, env=env)
+
+
 __all__ = [
     "DEFAULT_TIMEOUT_SECONDS",
     "DisallowedCommandError",
     "RunResult",
     "Runner",
     "is_allowed_argv",
+    "is_allowed_mover",
+    "run_mover",
     "run_notify",
     "run_readonly",
 ]

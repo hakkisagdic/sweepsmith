@@ -45,8 +45,18 @@ ALLOWED_MACHINE_KEYS = frozenset(
         "backup_exclude",
         "lsof_timeout_seconds",
         "command_timeout_seconds",
+        "never_suggest",
+        "suggest_handled",
+        "suggest_inventories",
+        "suggest_inventory_kinds",
+        "suggest_low_gain_gb",
+        "suggest_valid_days",
+        "suggest_language",
+        "mole_preview",
+        "trash_cmd",
     }
 )
+SUGGEST_LANGUAGES = ("en", "tr")
 ALLOWED_REPO_KEYS = frozenset({"keep", "outputs", "tmp_prefix", "owner"})
 
 
@@ -75,6 +85,15 @@ class MachineConfig:
     backup_exclude: tuple[Path, ...] = ()
     lsof_timeout_seconds: float = DEFAULT_LSOF_TIMEOUT_SECONDS
     command_timeout_seconds: float = DEFAULT_COMMAND_TIMEOUT_SECONDS
+    never_suggest: tuple[str, ...] = ()
+    suggest_handled: tuple[Path, ...] = ()
+    suggest_inventories: tuple[Path, ...] = ()
+    suggest_inventory_kinds: dict[str, str] = field(default_factory=dict)
+    suggest_low_gain_gb: float = 1.0
+    suggest_valid_days: float = 7.0
+    suggest_language: str = "en"
+    mole_preview: bool = False
+    trash_cmd: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -369,6 +388,8 @@ def load_machine_config(
         data, "command_timeout_seconds", DEFAULT_COMMAND_TIMEOUT_SECONDS, cfg_path, warnings
     )
 
+    suggest = _parse_suggest_keys(data, base_home, cfg_path, warnings)
+
     return MachineConfig(
         roots=roots,
         protected=protected,
@@ -391,7 +412,63 @@ def load_machine_config(
         backup_exclude=backup_exclude,
         lsof_timeout_seconds=lsof_timeout_seconds,
         command_timeout_seconds=command_timeout_seconds,
+        **suggest,
     )
+
+
+def _parse_suggest_keys(
+    data: dict[str, Any], base_home: Path, cfg_path: Path, warnings: list[str] | None
+) -> dict[str, Any]:
+    """The settings of `sweepsmith suggest` and `answer`."""
+
+    def bad(key: str, wanted: str) -> None:
+        _record_warning(warnings, f"machine config {cfg_path}: {key} must be {wanted}")
+
+    found: dict[str, Any] = {}
+    for key in ("suggest_handled", "suggest_inventories"):
+        found[key] = _parse_path_list(
+            data.get(key), base_home=base_home, field_name=key, cfg_path=cfg_path, warnings=warnings
+        )
+    never = data.get("never_suggest", [])
+    if isinstance(never, list) and all(isinstance(v, str) and v.strip() for v in never):
+        found["never_suggest"] = tuple(v.strip() for v in never)
+    else:
+        bad("never_suggest", "a list of names or paths")
+    kinds = data.get("suggest_inventory_kinds", {})
+    if isinstance(kinds, dict) and all(isinstance(v, str) and v for v in kinds.values()):
+        found["suggest_inventory_kinds"] = dict(kinds)
+    else:
+        bad("suggest_inventory_kinds", "a table of kind names")
+    for key in ("suggest_low_gain_gb", "suggest_valid_days"):
+        if key in data:
+            value = data[key]
+            if (
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(float(value))
+                and value > 0
+            ):
+                found[key] = float(value)
+            else:
+                bad(key, "a number above 0")
+    if "suggest_language" in data:
+        if data["suggest_language"] in SUGGEST_LANGUAGES:
+            found["suggest_language"] = data["suggest_language"]
+        else:
+            bad("suggest_language", "one of " + ", ".join(SUGGEST_LANGUAGES))
+    if "mole_preview" in data:
+        if isinstance(data["mole_preview"], bool):
+            found["mole_preview"] = data["mole_preview"]
+        else:
+            bad("mole_preview", "true or false")
+    if "trash_cmd" in data:
+        command = data["trash_cmd"]
+        if isinstance(command, list) and command and all(isinstance(c, str) and c for c in command):
+            first = str(_expand_user_path(command[0], base_home))
+            found["trash_cmd"] = (first, *command[1:])
+        else:
+            bad("trash_cmd", "a list: the program and its fixed arguments")
+    return found
 
 
 def _expand_home_relative_pattern(raw: str, home: Path) -> str:

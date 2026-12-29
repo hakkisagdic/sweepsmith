@@ -216,3 +216,57 @@ Append-only JSONL recording quarantine lifecycle events with `fsync`:
 |---|---|---|---|
 | `sweepsmith restore` | Restored cleanly | Refused (missing entry, target exists, missing parent, lock held, cross-volume) | Invalid or empty arguments |
 | `sweepsmith purge` | Completed without refusals | Refused (lock held, `--dir` or entry path outside quarantine, symlink) | Disabled (`purge_enabled = false` without `--i-know-purge-deletes`) or invalid arguments |
+
+## Suggestion list
+
+`sweepsmith suggest --json` emits one object; the same object is kept in `<state-dir>/suggestions/current.json`.
+
+| Key | Type | Description |
+|---|---|---|
+| `schema_version` | `integer` | `1`. |
+| `list_id` | `string` | Eight hex digits made from the numbers, paths, file ids, commands and risks. Sizes and dates are not part of it. |
+| `made_at` | `number` | Unix time at the start of the run. |
+| `lines` | `array[object]` | The suggestions, see below. |
+| `left` | `array[object]` | What was proposed but not offered: `{"what", "reason", "count"}` (a group has one row per reason, `what` is its first path). |
+| `trash_bytes` | `integer \| null` | Size of the Trash, `null` when it cannot be read. |
+| `processes` | `array[object]` | Stray processes (`pid`, `bytes`, `command`). For reading only; nothing stops them. |
+| `large` | `array[object]` | The largest folders Mole named that are not suggestions (`path`, `bytes`). |
+| `notes` | `array[string]` | Sources that could not be used, and warnings. |
+
+`lines[]`: `number`; `kind` (`cache`, `deps`, `build`, `worktree`, `clone`, `test-temp`, `temp`, `run-folder`, `leftover`, `model`, `docker-image`, `docker-cache`, `container`, `simulator`, `backup`, `app`, `tool`, `dotfile`, `logs`, `branch`, `job`, `download`, `other`); `names`; `where`; `members` (`path`, `dev`, `ino`, `is_dir`); `commands` (for things that do not go to the Trash); `frees` and `shared` in bytes; `last_used` (newest access or change time of the files inside, or `null`); `risk` (`safe` or `ask`); `group` (`main` or `low`); `unsure` (the check that got no answer); `back` (how it is made again, when known); `sources` (`scan`, `mac`, `inventory`, `mole`); `recheck_by_scan`; `key` (what a refusal is remembered by).
+
+`frees` counts the blocks that only the members hold. On APFS the private size and the clone id of each file come from `getattrlist`; when every clone of a file is a member, its blocks count once. A hard link counts when all its names are members. For a line with `commands` it is the size its source gave, so an upper limit.
+
+Exit codes of `suggest`: `0`; `2` for settings that are not understood, an unreadable exclude file or an unreadable list of refusals.
+
+Exit codes of `answer`: `0` everything approved was moved (or would be, without `--yes`); `1` the answer was not used (another or an old list, an unknown number, no `trash_cmd`, a run in progress); `2` settings; `4` at least one path stayed, with its reason. Each answer is a line in `<state-dir>/suggestions/answers.jsonl`, each refusal one in `declined.jsonl`.
+
+## Inventory files
+
+`suggest_inventories` (or `--inventory FILE`) names JSON files other tools write:
+
+```json
+{
+  "generated": "2026-01-04T05:45:00Z",
+  "candidates": [
+    {
+      "kind": "app",
+      "name": "Example Player",
+      "path": "/Applications/Example Player.app",
+      "size_bytes": 512000000,
+      "last_used": "2025-08-02T10:00:00Z",
+      "reinstall": "brew install --cask example-player",
+      "remove": "brew uninstall --cask example-player",
+      "risk": "medium",
+      "recommendation": "remove"
+    }
+  ]
+}
+```
+
+- `generated` is required; a file older than nine days is not used.
+- `kind` is one of the kinds above, or a name that `[suggest_inventory_kinds]` maps to one; anything else is `other`.
+- `remove` empty: the path itself moves to the Trash. A command whose program has `trash` in its name: the absolute paths it names move (not `path`). Any other command: the line shows it and `answer` never runs it.
+- `reinstall` empty, or starting with `none` or `yok`: nothing brings it back, so it is not suggested, unless `risk` is `low` and `recommendation` is `remove`.
+- `worktree`: suggested only with `risk` `low` and `recommendation` `remove`, and only while the checkout holds no uncommitted and no ignored file that a tool cannot rebuild: `git worktree remove` deletes ignored files for good.
+- Only a rebuilt kind with `risk` `low`, `recommendation` `remove` and no command can be called safe.
