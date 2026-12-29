@@ -47,6 +47,9 @@ _BROAD_CONTAINERS = frozenset(
     }
 )
 _MACOS_VAR_FOLDERS_RE = re.compile(r"^/var/folders/[^/]+/[^/]+(?:/[TC0])?$")
+_NON_ASCII_RE = re.compile(r"[^\x00-\x7f]+")
+# `lsof` and `ps` print these in a form of their own, so such a name never matches.
+_REWRITTEN_CHARS_RE = re.compile(r"[\x00-\x1f\x7f\\]")
 _LSOF_ESCAPE_RE = re.compile(r"(?:\\x[0-9a-fA-F]{2})+")
 
 
@@ -151,6 +154,21 @@ def _names_path(command: str, path: str) -> bool:
             return True
         pos = command.find(path, pos + 1)
     return False
+
+
+def _loose_pattern(path: str) -> re.Pattern[str] | None:
+    """The path with every non-ASCII run open, or None for a plain ASCII path.
+
+    Without a UTF-8 locale `ps` prints such letters as ``?`` or as an escape.
+    """
+    if path.isascii():
+        return None
+    parts = _NON_ASCII_RE.split(path)
+    runs = _NON_ASCII_RE.findall(path)
+    text = re.escape(parts[0])
+    for run, part in zip(runs, parts[1:], strict=True):
+        text += f".{{1,{len(run.encode('utf-8', 'surrogatepass')) * 4}}}?" + re.escape(part)
+    return re.compile(text)
 
 
 def _ps_commands(stdout: str, *, skip_pid: int) -> list[tuple[int, str]]:
@@ -383,6 +401,12 @@ class InUseChecker:
             return InUseStatus(in_use=False, unsure=True, reason=self._unsure_reason)
 
         forms = self._forms(target)
+        if any(_REWRITTEN_CHARS_RE.search(form) for form in forms):
+            return InUseStatus(
+                in_use=False,
+                unsure=True,
+                reason="the name holds a backslash or a control character",
+            )
         scope_forms: tuple[str | None, ...] = (None,)
         if scope is not None:
             scope_forms = self._forms(scope) or (None,)
@@ -410,8 +434,11 @@ class InUseChecker:
             )
 
         for form in forms:
+            loose = _loose_pattern(form)
             for pid, command in self._commands:
-                if form != "/" and _names_path(command, form):
+                if form != "/" and (
+                    _names_path(command, form) or (loose is not None and loose.search(command))
+                ):
                     return InUseStatus(
                         in_use=True,
                         unsure=False,

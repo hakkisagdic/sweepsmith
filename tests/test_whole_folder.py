@@ -127,6 +127,17 @@ class TestInUseScope(unittest.TestCase):
         self.assertTrue(self._checker().check(run, scope=run).in_use)
         self.assertTrue(self._checker().check_cwd(run).in_use)
 
+    def test_name_that_lsof_writes_in_its_own_form_is_unsure(self) -> None:
+        for name in ("back\\slash", "tab\tname", "line\nbreak", "bell\x07"):
+            run = f"/data/runs/{name}"
+            self.assertTrue(self._checker().check(run, scope=run).unsure, repr(name))
+
+    def test_non_ascii_name_that_ps_replaces_still_matches(self) -> None:
+        run = "/data/runs/g\u00f6rev-\u015f"
+        for shown, expected in (("g?rev-?", True), ("g\\M-C\\M-6rev-\\M-E\\M^_", True), ("g/rev", False)):
+            self.runner.commands = {50: f"cat /data/runs/{shown}/log.txt"}
+            self.assertEqual(self._checker().check(run, scope=run).in_use, expected, shown)
+
     def test_case_differences_count_as_the_same_folder_on_macos(self) -> None:
         self.runner.open_files = {50: ["/Data/Runs/A/log.txt"]}
         run = "/data/runs/a"
@@ -239,6 +250,17 @@ class TestRunFolders(WholeFolderCase):
         self.assertEqual(self.runner.snapshots, 2)
         self.assertKept(items, run, "in use: used by running process 60 (cwd)")
         self.assertCandidate(items, other)
+
+    def test_file_written_after_the_look_inside_keeps_the_run(self) -> None:
+        run = self.run_folder("late")
+
+        def write_late(number: int) -> None:
+            if number == 2:
+                (run / "new-work.txt").write_text("mine\n", encoding="utf-8")
+                os.utime(run / "new-work.txt", (self.now + 60, self.now + 60))
+
+        self.runner.on_snapshot = write_late
+        self.assertKept(self.scan(), run, "changed while the scan ran")
 
     def test_change_deep_inside_counts_as_the_age(self) -> None:
         run = self.run_folder("run")
@@ -370,7 +392,44 @@ class TestUnfinishedWork(WholeFolderCase):
         def no_remote(copy: Path) -> None:
             self.git("remote", "remove", "origin", cwd=copy)
 
+        def committed_on_a_detached_head(copy: Path) -> None:
+            self.git("checkout", "-q", "--detach", cwd=copy)
+            self.fake.commit_file("new.txt", cwd=copy)
+            self.git("checkout", "-q", "main", cwd=copy)
+
+        def branch_deleted(copy: Path) -> None:
+            unpushed_on_another_branch(copy)
+            self.git("branch", "-q", "-D", "side", cwd=copy)
+
+        def submodule_removed(copy: Path) -> None:
+            # What `git submodule deinit` leaves: the repository, without its working tree.
+            part = copy / ".git" / "modules" / "part"
+            part.parent.mkdir()
+            self.git("clone", "-q", "--bare", str(self.fake.origin), str(part), cwd=copy)
+
+        def told_to_skip(copy: Path) -> None:
+            self.git("update-index", "--skip-worktree", "README.md", cwd=copy)
+            edited(copy)
+
+        def told_to_assume_unchanged(copy: Path) -> None:
+            self.git("update-index", "--assume-unchanged", "README.md", cwd=copy)
+            edited(copy)
+
+        def looks_elsewhere(copy: Path) -> None:
+            untracked(copy)
+            other = self.tmp / "elsewhere"
+            self.git("worktree", "list", cwd=copy)
+            other.mkdir()
+            (other / "README.md").write_bytes((copy / "README.md").read_bytes())
+            self.git("config", "core.worktree", str(other), cwd=copy)
+
         cases = {
+            committed_on_a_detached_head: "a commit that no branch has",
+            branch_deleted: "a commit that no branch has",
+            submodule_removed: "repository of a submodule",
+            told_to_skip: "git was told to hide",
+            told_to_assume_unchanged: "git was told to hide",
+            looks_elsewhere: "",
             unpushed: "holds unpushed commits",
             pushed_not_landed: "not in the default branch",
             unpushed_on_another_branch: "branch or tag that is not in the default branch",
@@ -390,6 +449,21 @@ class TestUnfinishedWork(WholeFolderCase):
                 change(copy)
                 items, run = self.scan_run(copy)
                 self.assertKept(items, run, reason)
+
+    def test_sparse_checkout_without_changes_is_a_candidate(self) -> None:
+        copy = self.clone("sparse")
+        self.git("update-index", "--skip-worktree", "README.md", cwd=copy)
+        os.unlink(copy / "README.md")
+        items, run = self.scan_run(copy)
+        self.assertCandidate(items, run)
+
+    def test_git_variables_of_a_hook_do_not_point_the_scan_elsewhere(self) -> None:
+        copy = self.clone("hook")
+        (copy / "notes.txt").write_text("mine\n", encoding="utf-8")
+        other = self.clone("other")
+        self.runner.env = {**self.env, "GIT_WORK_TREE": str(other)}
+        items, run = self.scan_run(copy)
+        self.assertKept(items, run, "holds uncommitted changes")
 
     def test_one_unfinished_repository_among_many_is_enough(self) -> None:
         first = self.clone("many")

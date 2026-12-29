@@ -37,10 +37,12 @@ pip install sweepsmith
 
 Authored folders (run folders, scratch, logs) and temp folders matched by a `temp_prefixes` name are looked through before they can be candidates. Any of these keeps the folder:
 
-- a repository inside, at any depth, with uncommitted, staged or untracked changes, ignored files that no tool rebuilds, a stash, a commit that was not pushed, or a commit, branch or tag that is not in the default branch;
+- a repository inside, at any depth, with uncommitted, staged or untracked changes, ignored files that no tool rebuilds, a stash, a commit that was not pushed, or a commit, branch or tag that is not in the default branch (a commit left only in the reflog counts too);
+- a repository with files that git was told not to compare (`--skip-worktree`, `--assume-unchanged`), or with the repository of a submodule in it;
 - a repository that other worktrees are linked to, a locked worktree, or a bare repository;
 - a configured root, a protected path, the state folder or an excluded path inside;
-- anything inside that is newer than the rule's `min_age_days`;
+- anything inside that is newer than the rule's `min_age_days`, or that changed while the scan ran;
+- a backslash or a control character in its path, because `lsof` writes such names differently;
 - anything that cannot be read (`unsure: ...`), including a repository without a remote default branch.
 
 A `git clone --shared` copy that holds no object of its own cannot lose a commit, so only its changed files count. Folders of a test framework (`pytest-of-*` and the like) are rebuilt by running the tests and are not looked through.

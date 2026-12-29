@@ -21,6 +21,16 @@ _PS_PLAIN_FLAGS = frozenset({"-ww", "-w", "-ax", "-xa", "-A", "-a", "-x"})
 _PS_FORMAT_FLAGS = frozenset({"-o", "-axo", "-xao", "-Ao"})
 _PS_FORMAT_RE = re.compile(r"^[A-Za-z%_]+=?(,[A-Za-z%_]+=?)*$")
 _PS_PIDLIST_RE = re.compile(r"^[0-9]+(,[0-9]+)*$")
+# A scan started from a git hook inherits these; they would point `git -C` at another repository.
+_GIT_LOCATION_ENV = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+)
 _GIT_BRANCH_FORBIDDEN_SHORT = frozenset("dDmMcCf")
 _GIT_BRANCH_FORBIDDEN_LONG = frozenset(
     {
@@ -122,6 +132,16 @@ def _is_allowed_git(args: Sequence[str]) -> bool:
     if sub == "check-ignore":
         return len(tail) == 3 and tail[0] == "-q" and tail[1] == "--" and bool(tail[2])
 
+    if sub == "ls-files":
+        return list(tail) == ["-v", "-z"]
+
+    if sub == "rev-list":
+        return (
+            len(tail) == 4
+            and list(tail[:3]) == ["-n1", "--reflog", "--not"]
+            and tail[3].startswith("refs/")
+        )
+
     if sub == "log":
         return list(tail) == ["-1", "--format=%ct"]
 
@@ -218,6 +238,8 @@ def run_readonly(
     run_env = dict(os.environ if env is None else env)
     if cmd_name == "git":
         run_env["GIT_OPTIONAL_LOCKS"] = "0"
+        for name in _GIT_LOCATION_ENV:
+            run_env.pop(name, None)
 
     try:
         proc = subprocess.run(

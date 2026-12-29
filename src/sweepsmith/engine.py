@@ -42,7 +42,7 @@ from sweepsmith.model import (
     make_item_id,
 )
 from sweepsmith.procstate import worktree_root_of
-from sweepsmith.wholefolder import inspect_whole_folder
+from sweepsmith.wholefolder import changed_since, inspect_whole_folder
 
 SYMLINK_OUTSIDE_REASON = "symlink outside root"
 
@@ -852,7 +852,8 @@ def _recheck_candidates(items: list[Item], ctx: ScanContext) -> tuple[list[Item]
     """Judge every file and worktree candidate against a second, new process snapshot.
 
     Sizing large folders can take minutes, and the first snapshot is older than that. A
-    process that has started in a candidate since then keeps it. Nothing becomes a candidate
+    process that has started in a candidate since then keeps it, and so does a file written
+    to a folder that would be moved as a whole. Nothing becomes a candidate
     here. Returns the items and the new snapshot's time-limit warning, if any.
     """
     refreshed = getattr(getattr(ctx, "inuse", None), "refreshed", None)
@@ -871,6 +872,12 @@ def _recheck_candidates(items: list[Item], ctx: ScanContext) -> tuple[list[Item]
                 item = _kept(item, f"unsure: {status.reason}")
             elif status.in_use:
                 item = _kept(item, f"in use: {status.reason}", in_use=True)
+            elif item.provider == "fs" and _is_whole_folder(
+                path, item.cls, item.kind, item.rule_id
+            ):
+                changed = changed_since(path, ctx)
+                if changed is not None:
+                    item = _kept(item, changed)
         checked.append(item)
     return checked, checker.timeout_warning
 

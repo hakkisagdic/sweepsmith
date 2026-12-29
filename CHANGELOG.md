@@ -14,6 +14,7 @@
 - `--lsof-timeout` on `scan`, `plan` and `apply`, and the `lsof_timeout_seconds` machine setting (1 to 600 seconds, default 10). When `lsof` does not answer in time, the items are kept, their reason names the limit, and a warning says how to raise it.
 - Hugging Face cache folders found anywhere under a scan root are reported, not only the standard hub folders.
 - Folders that would be moved as a whole (authored folders and `temp_prefixes` folders) are looked through first. A repository inside with uncommitted, unpushed or unlanded work, a configured root, a protected or an excluded path, or anything newer than the rule's age keeps the folder.
+- The same look also keeps a folder with a commit left only in the reflog, the repository of a removed submodule, files hidden with `--skip-worktree` or `--assume-unchanged`, a name that `lsof` writes differently, or a change made while the scan ran.
 - `command_timeout_seconds` machine setting (1 to 600 seconds, default 10): the time limit of every command except `lsof`.
 
 ### Changed

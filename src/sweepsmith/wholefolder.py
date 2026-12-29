@@ -134,6 +134,38 @@ def _borrows_every_object(repo: Path) -> bool:
     return True
 
 
+def _hidden_from_status(repo: Path, ctx: ScanContext, here: str) -> str | None:
+    """Reason to keep a repository whose `git status` cannot show all of its changes."""
+    where = ctx.runner.run(
+        ["git", "-C", os.fspath(repo), "rev-parse", "--show-toplevel", "--absolute-git-dir"]
+    )
+    lines = where.stdout.splitlines()
+    if not where.ok or len(lines) != 2:
+        return f"unsure: {where.reason or 'git does not say where the repository is'}"
+    if os.path.realpath(lines[0]) != here:
+        return "unsure: git looks at the files of another folder"
+    try:
+        # Its commits stay there when the submodule leaves the working tree.
+        if os.listdir(os.path.join(lines[1], "modules")):
+            return "holds the repository of a submodule"
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        return f"unsure: cannot look for submodules: {exc}"
+
+    index = ctx.runner.run(["git", "-C", os.fspath(repo), "ls-files", "-v", "-z"])
+    if not index.ok:
+        return f"unsure: {index.reason or 'git ls-files failed'}"
+    for entry in index.stdout.split("\0"):
+        tag, name = entry[:1], entry[2:]
+        # Skipped files that are not there belong to a sparse checkout.
+        if (tag == "S" or tag.islower()) and (
+            "\ufffd" in name or os.path.lexists(os.path.join(repo, name))
+        ):
+            return "holds files whose changes git was told to hide"
+    return None
+
+
 def _raise(exc: OSError) -> None:
     raise exc
 
@@ -163,6 +195,10 @@ def _unfinished_work(repo: Path, ctx: ScanContext) -> str | None:
         return "holds uncommitted changes"
     if status.ignored_blockers:
         return "holds ignored files that no tool rebuilds"
+
+    hidden = _hidden_from_status(repo, ctx, here)
+    if hidden is not None:
+        return hidden
 
     is_main = (repo / ".git").is_dir()
     if is_main and len(worktrees) > 1:
@@ -204,6 +240,34 @@ def _unfinished_work(repo: Path, ctx: ScanContext) -> str | None:
         return "holds a git stash"
     if any(not name.startswith("refs/remotes/") for name in names):
         return "holds a branch or tag that is not in the default branch"
+
+    # A commit made on a detached HEAD, or on a branch deleted since, is only in the reflog.
+    lost = ctx.runner.run(
+        [
+            "git",
+            "-C",
+            os.fspath(repo),
+            "rev-list",
+            "-n1",
+            "--reflog",
+            "--not",
+            str(refs.default_remote_ref),
+        ]
+    )
+    if not lost.ok:
+        return unsure(lost.reason or "git rev-list failed")
+    if lost.stdout.strip():
+        return "holds a commit that no branch has and that is not in the default branch"
+    return None
+
+
+def changed_since(folder: Path, ctx: Any) -> str | None:
+    """Reason to keep a folder judged earlier in this scan, when something in it changed since."""
+    walk = _walk(folder, ctx)
+    if walk.keep_reason is not None:
+        return walk.keep_reason
+    if walk.newest_mtime is None or walk.newest_mtime >= ctx.now:
+        return "changed while the scan ran"
     return None
 
 
@@ -230,4 +294,4 @@ def inspect_whole_folder(folder: Path, ctx: Any) -> FolderEvidence:
     return FolderEvidence(walk.newest_mtime)
 
 
-__all__ = ["MAX_WALK_ENTRIES", "FolderEvidence", "inspect_whole_folder"]
+__all__ = ["MAX_WALK_ENTRIES", "FolderEvidence", "changed_since", "inspect_whole_folder"]
