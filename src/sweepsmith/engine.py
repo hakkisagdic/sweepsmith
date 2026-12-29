@@ -872,7 +872,7 @@ def _recheck_candidates(items: list[Item], ctx: ScanContext) -> tuple[list[Item]
                 item = _kept(item, f"unsure: {status.reason}")
             elif status.in_use:
                 item = _kept(item, f"in use: {status.reason}", in_use=True)
-            elif item.provider == "fs" and _is_whole_folder(
+            elif item.provider == "git" or _is_whole_folder(
                 path, item.cls, item.kind, item.rule_id
             ):
                 changed = changed_since(path, ctx)

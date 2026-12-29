@@ -8,6 +8,7 @@ import re
 import sys
 import tempfile
 import threading
+import unicodedata
 from bisect import bisect_left
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -47,9 +48,11 @@ _BROAD_CONTAINERS = frozenset(
     }
 )
 _MACOS_VAR_FOLDERS_RE = re.compile(r"^/var/folders/[^/]+/[^/]+(?:/[TC0])?$")
-_NON_ASCII_RE = re.compile(r"[^\x00-\x7f]+")
-# `lsof` and `ps` print these in a form of their own, so such a name never matches.
-_REWRITTEN_CHARS_RE = re.compile(r"[\x00-\x1f\x7f\\]")
+# Case-folding turns a dotted capital I into a plain "i" and a combining dot: one letter here.
+_NON_ASCII_RE = re.compile("(?:i\u0307|[^\x00-\x7f])+")
+# `lsof` and `ps` print these in a form of their own (control characters, a backslash, bytes
+# that are not UTF-8), or they end a line of the output; such a name never matches.
+_REWRITTEN_CHARS_RE = re.compile("[\x00-\x1f\x7f-\x9f\\\\\u2028\u2029\ud800-\udfff]")
 _LSOF_ESCAPE_RE = re.compile(r"(?:\\x[0-9a-fA-F]{2})+")
 
 
@@ -76,8 +79,10 @@ def normalize_open_path(raw: Path | str) -> str:
 
 
 def _fold(text: str) -> str:
-    """Case-fold on macOS, whose default volumes are case-insensitive."""
-    return text.casefold() if sys.platform == "darwin" else text
+    """One spelling per name on macOS, whose default volumes ignore case and Unicode form."""
+    if sys.platform != "darwin":
+        return text
+    return unicodedata.normalize("NFC", text.casefold())
 
 
 def _lsof_names(raw: str) -> tuple[str, ...]:
@@ -167,7 +172,7 @@ def _loose_pattern(path: str) -> re.Pattern[str] | None:
     runs = _NON_ASCII_RE.findall(path)
     text = re.escape(parts[0])
     for run, part in zip(runs, parts[1:], strict=True):
-        text += f".{{1,{len(run.encode('utf-8', 'surrogatepass')) * 4}}}?" + re.escape(part)
+        text += f".{{1,{len(run.encode('utf-8', 'surrogatepass')) * 8}}}?" + re.escape(part)
     return re.compile(text)
 
 

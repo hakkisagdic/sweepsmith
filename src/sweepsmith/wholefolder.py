@@ -188,6 +188,11 @@ def _unfinished_work(repo: Path, ctx: ScanContext) -> str | None:
     if own.locked:
         return "holds a locked git worktree"
 
+    if not (repo / ".git").is_dir():
+        # The git provider judges it as an item of its own; moving the folder around it would
+        # leave its repository pointing at nothing.
+        return "holds a linked git worktree"
+
     status = inspect_worktree_status(repo, ctx.rules, None, ctx.runner)
     if status.unsure_reason is not None:
         return unsure(status.unsure_reason)
@@ -200,10 +205,9 @@ def _unfinished_work(repo: Path, ctx: ScanContext) -> str | None:
     if hidden is not None:
         return hidden
 
-    is_main = (repo / ".git").is_dir()
-    if is_main and len(worktrees) > 1:
+    if len(worktrees) > 1:
         return "holds a repository with linked worktrees"
-    if is_main and _borrows_every_object(repo):
+    if _borrows_every_object(repo):
         return None
 
     refs = inspect_repo_refs(repo, ctx.runner)
@@ -219,10 +223,6 @@ def _unfinished_work(repo: Path, ctx: ScanContext) -> str | None:
         return unsure(err)
     if not merged:
         return "holds commits that are not in the default branch"
-    if not is_main:
-        # Branches, tags and stashes of a linked worktree stay in its repository.
-        return None
-
     left = ctx.runner.run(
         [
             "git",
@@ -242,6 +242,10 @@ def _unfinished_work(repo: Path, ctx: ScanContext) -> str | None:
         return "holds a branch or tag that is not in the default branch"
 
     # A commit made on a detached HEAD, or on a branch deleted since, is only in the reflog.
+    # Without one, nothing tells that there was such a commit.
+    git_dir = repo / ".git"
+    if not (git_dir / "logs" / "HEAD").is_file() and not (git_dir / "reftable").is_dir():
+        return unsure("the repository has no reflog")
     lost = ctx.runner.run(
         [
             "git",
@@ -257,7 +261,7 @@ def _unfinished_work(repo: Path, ctx: ScanContext) -> str | None:
     if not lost.ok:
         return unsure(lost.reason or "git rev-list failed")
     if lost.stdout.strip():
-        return "holds a commit that no branch has and that is not in the default branch"
+        return "the reflog names a commit that is not in the default branch"
     return None
 
 

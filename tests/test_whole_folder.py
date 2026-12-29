@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import unittest
 from pathlib import Path
@@ -128,7 +129,7 @@ class TestInUseScope(unittest.TestCase):
         self.assertTrue(self._checker().check_cwd(run).in_use)
 
     def test_name_that_lsof_writes_in_its_own_form_is_unsure(self) -> None:
-        for name in ("back\\slash", "tab\tname", "line\nbreak", "bell\x07"):
+        for name in ("back\\slash", "tab\tname", "line\nbreak", "bell\x07", "c1\x85", "l\u2028s", "b\udcff"):
             run = f"/data/runs/{name}"
             self.assertTrue(self._checker().check(run, scope=run).unsure, repr(name))
 
@@ -137,6 +138,19 @@ class TestInUseScope(unittest.TestCase):
         for shown, expected in (("g?rev-?", True), ("g\\M-C\\M-6rev-\\M-E\\M^_", True), ("g/rev", False)):
             self.runner.commands = {50: f"cat /data/runs/{shown}/log.txt"}
             self.assertEqual(self._checker().check(run, scope=run).in_use, expected, shown)
+
+    def test_one_name_in_two_unicode_forms_on_macos(self) -> None:
+        for name, shown in (
+            ("go\u0308rev", "g\u00f6rev"),
+            ("g\u00f6rev", "go\u0308rev"),
+            ("g\u00f6rev", "go\\M-L\\M^Hrev"),
+            ("\u0130\u015f", "\\M-D\\M-0\\M-E\\M^_"),
+            ("\u0130\u015f", "??"),
+        ):
+            run = f"/data/runs/{name}"
+            self.runner.commands = {50: f"cat /data/runs/{shown}/log.txt"}
+            with mock.patch.object(inuse_module.sys, "platform", "darwin"):
+                self.assertTrue(self._checker().check(run, scope=run).in_use, ascii((name, shown)))
 
     def test_case_differences_count_as_the_same_folder_on_macos(self) -> None:
         self.runner.open_files = {50: ["/Data/Runs/A/log.txt"]}
@@ -349,9 +363,11 @@ class TestUnfinishedWork(WholeFolderCase):
         def unpushed(copy: Path) -> None:
             self.fake.commit_file("new.txt", cwd=copy)
 
+        # The cases share one origin, so a pushed commit needs a message of its own: the same
+        # commit made by another case in the same second would count as pushed there.
         def pushed_not_landed(copy: Path) -> None:
             self.git("checkout", "-q", "-b", "feature", cwd=copy)
-            self.fake.commit_file("new.txt", cwd=copy)
+            self.fake.commit_file("new.txt", message="pushed_not_landed", cwd=copy)
             self.git("push", "-q", "-u", "origin", "feature", cwd=copy)
 
         def unpushed_on_another_branch(copy: Path) -> None:
@@ -401,6 +417,16 @@ class TestUnfinishedWork(WholeFolderCase):
             unpushed_on_another_branch(copy)
             self.git("branch", "-q", "-D", "side", cwd=copy)
 
+        def detached_commit_without_a_reflog(copy: Path) -> None:
+            self.git("config", "core.logAllRefUpdates", "false", cwd=copy)
+            shutil.rmtree(copy / ".git" / "logs")
+            committed_on_a_detached_head(copy)
+
+        def pushed_from_a_detached_head(copy: Path) -> None:
+            self.git("checkout", "-q", "--detach", cwd=copy)
+            self.fake.commit_file("new.txt", message="pushed_from_a_detached_head", cwd=copy)
+            self.git("push", "-q", "origin", "HEAD:refs/heads/detached", cwd=copy)
+
         def submodule_removed(copy: Path) -> None:
             # What `git submodule deinit` leaves: the repository, without its working tree.
             part = copy / ".git" / "modules" / "part"
@@ -418,18 +444,20 @@ class TestUnfinishedWork(WholeFolderCase):
         def looks_elsewhere(copy: Path) -> None:
             untracked(copy)
             other = self.tmp / "elsewhere"
-            self.git("worktree", "list", cwd=copy)
             other.mkdir()
-            (other / "README.md").write_bytes((copy / "README.md").read_bytes())
+            for name in ("README.md", ".gitignore"):
+                (other / name).write_bytes((copy / name).read_bytes())
             self.git("config", "core.worktree", str(other), cwd=copy)
 
         cases = {
-            committed_on_a_detached_head: "a commit that no branch has",
-            branch_deleted: "a commit that no branch has",
+            committed_on_a_detached_head: "the reflog names a commit",
+            branch_deleted: "the reflog names a commit",
+            detached_commit_without_a_reflog: "unsure: the repository has no reflog",
+            pushed_from_a_detached_head: "commits that are not in the default branch",
             submodule_removed: "repository of a submodule",
             told_to_skip: "git was told to hide",
             told_to_assume_unchanged: "git was told to hide",
-            looks_elsewhere: "",
+            looks_elsewhere: "unsure: git looks at the files of another folder",
             unpushed: "holds unpushed commits",
             pushed_not_landed: "not in the default branch",
             unpushed_on_another_branch: "branch or tag that is not in the default branch",
@@ -523,17 +551,12 @@ class TestUnfinishedWork(WholeFolderCase):
     def test_worktree_nested_in_a_run_folder(self) -> None:
         nested = self.fake.add_worktree(self.runs / "nested" / "wt", new_branch="feature")
         items, run = self.scan_run(nested)
-        self.assertCandidate(items, run)
+        self.assertKept(items, run, "holds a linked git worktree")
+        self.assertCandidate(items, nested, provider="git")
 
         self.fake.lock_worktree(nested)
         items, run = self.scan_run(nested)
         self.assertKept(items, run, "holds a locked git worktree")
-        self.fake.git("worktree", "unlock", str(nested))
-
-        self.fake.commit_file("new.txt", cwd=nested)
-        self.fake.push("feature", cwd=nested)
-        items, run = self.scan_run(nested)
-        self.assertKept(items, run, "holds commits that are not in the default branch")
 
     def test_worktree_directly_in_a_run_root_is_left_to_the_git_provider(self) -> None:
         unlanded = self.fake.add_worktree(self.runs / "unlanded", new_branch="unlanded")
@@ -596,6 +619,19 @@ class TestWorktreesAndProjects(WholeFolderCase):
         self.assertEqual(item.verdict, Verdict.KEEP)
         self.assertTrue(item.in_use)
         self.assertIn("in-use", item.flags)
+
+    def test_file_written_to_a_worktree_after_the_look_keeps_it(self) -> None:
+        wt = self.fake.add_worktree(self.factory / "trees" / "late", new_branch="late")
+        self.fake.set_age_hours(wt, 48, now=self.now)
+
+        def write_late(number: int) -> None:
+            if number == 2:
+                (wt / "new.txt").write_text("mine\n", encoding="utf-8")
+                os.utime(wt / "new.txt", (self.now + 60, self.now + 60))
+
+        self.runner.on_snapshot = write_late
+        items = self.scan(providers=[GitProvider()])
+        self.assertKept(items, wt, "changed while the scan ran", provider="git")
 
     def test_dependency_folder_belongs_to_its_project(self) -> None:
         repo = self.fake.repo
