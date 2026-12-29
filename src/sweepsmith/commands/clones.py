@@ -124,7 +124,7 @@ def run_clones(args: argparse.Namespace) -> int:
         return 2
     except ExcludeFileError as exc:
         return report_exclude_error(exc)
-    if not ctx.roots:
+    if not ctx.roots and not args.repos_in:
         sys.stderr.write("no folder to look at: pass --root or set roots in machine.toml\n")
         return 2
     lang = args.lang or ctx.machine.suggest_language
@@ -133,7 +133,7 @@ def run_clones(args: argparse.Namespace) -> int:
     ctx.inuse.preload()
     scan = CloneScan(
         ctx, never=guard.owner_list, refused=judge.is_refused, keep_remotes=args.keep_remote or (),
-        owners=args.ours or (), active_days=args.active_days,
+        only_repos=args.repos_in or (), owners=args.ours or (), active_days=args.active_days,
         users=Users(ctx.home, runner=ctx.runner, named_in=args.named_in or ()),
     )
     rows = scan.run()
@@ -155,6 +155,8 @@ def register(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--out", required=True, metavar="FILE", help="The list file (tab-separated).")
     parser.add_argument("--ours", action="append", metavar="OWNER",
                         help="Account or organization whose repositories are yours (repeatable).")
+    parser.add_argument("--repos-in", action="append", metavar="PATH",
+                        help="Folder to look for clones only; other things in it are not named (repeatable).")
     parser.add_argument("--keep-remote", action="append", metavar="OWNER/NAME",
                         help="Every clone of this repository stays (repeatable).")
     parser.add_argument("--named-in", action="append", metavar="PATH",

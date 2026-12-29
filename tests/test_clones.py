@@ -265,6 +265,17 @@ class TestAsk(ClonesTestCase):
         self.assertEqual(found[str(self.work / "group" / "shop")]["suggestion"], "can go")
         self.assertNotIn(str(self.work / "group"), found)
 
+    def test_other_things_in_a_personal_folder_are_not_named(self) -> None:
+        self.clone("shop")
+        desk = self.home / "Desktop"
+        self.put(desk / "letter.txt", 0.1)
+        repo = self.clone("tool", at=desk / "old" / "tool")
+        self.put(desk / "old" / "diary.txt", 0.1)
+        found = {row["path"] for row in self.rows("--repos-in", "~/Desktop", "--repos-in", "~/nowhere")}
+        self.assertEqual(found, {str(self.work / "shop"), str(repo)})
+        self.assertNotIn("letter", self.out.read_text(encoding="utf-8"))
+        self.assertIn("nowhere", self.said)
+
     def test_hidden_change_submodule_and_lfs(self) -> None:
         repo = self.clone("shop")
         self.git(repo, "update-index", "--assume-unchanged", "README")
@@ -340,8 +351,11 @@ class TestKeep(ClonesTestCase):
         folder = self.home / "robot" / "conf"
         folder.mkdir(parents=True)
         (folder / "jobs.json").write_text('{"repo": "~/Work/shop"}', encoding="utf-8")
+        other = self.clone("shop-old")
         self.assertEqual(self.row(repo)["suggestion"], "can go")
         self.check(repo, "~/robot/conf/jobs.json", "--named-in", "~/robot")
+        self.assertEqual(self.row(other, "--named-in", "~/robot")["suggestion"], "can go")
+        (folder / "jobs.json").write_text('os.path.join(HOME, "Work/shop/run")', encoding="utf-8")
         self.check(repo, "~/robot/conf/jobs.json", "--named-in", str(folder / "jobs.json"))
 
     def test_folder_a_container_has_open(self) -> None:

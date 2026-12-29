@@ -109,7 +109,7 @@ sweepsmith clones --root ~/Projects --ours my-account --out ~/clones.tsv
 sweepsmith clones --root ~/Projects --out ~/clones.tsv --no-sizes --budget-seconds 600   # least disk load
 ```
 
-`--keep-remote owner/name` keeps every clone of a repository, and `--named-in PATH` counts a clone as used when the settings of another program (a file, or a folder of them) name it.
+`--repos-in PATH` looks for clones in a folder without naming anything else in it (for a personal one). `--keep-remote owner/name` keeps every clone of a repository, and `--named-in PATH` counts a clone as used when the settings of another program (a file, or a folder of them) name it.
 
 Each line has one suggestion, the most careful one that any finding asks for:
 

@@ -174,12 +174,15 @@ def _is_bare(names: set[str]) -> bool:
     return {"HEAD", "objects", "refs"} <= names
 
 
-def discover(ctx: Any) -> tuple[list[str], list[str]]:
-    """(folders with a repository, everything else below the roots, at the highest level)."""
+def discover(ctx: Any, only_repos: Sequence[str] = ()) -> tuple[list[str], list[str]]:
+    """(folders with a repository, everything else below the roots, at the highest level).
+
+    In the ``only_repos`` folders, which may be personal ones, nothing else is named.
+    """
     repos: list[str] = []
     loose: list[str] = []
     seen: set[str] = set()
-    for root in ctx.roots:
+    for root in (*ctx.roots, *only_repos):
         top = os.path.normpath(os.fspath(root))
         if os.path.islink(top) or not os.path.isdir(top):
             ctx.warnings.append(f"root is not a folder: {top}")
@@ -192,7 +195,8 @@ def discover(ctx: Any) -> tuple[list[str], list[str]]:
             if rest == [top]:
                 rest = [entry.path for entry in _entries(top, ctx)]
         repos += [path for path in found if _new(path, seen)]
-        loose += [path for path in rest if _new(path, seen)]
+        if root not in only_repos:
+            loose += [path for path in rest if _new(path, seen)]
     return repos, [path for path in loose if not os.path.islink(path)]
 
 
@@ -354,9 +358,12 @@ class Users:
         """What names this folder or something in it, or an empty text."""
         for form in dict.fromkeys((os.path.normpath(path), os.path.realpath(path))):
             low = form.casefold()
-            pattern = re.compile(re.escape(low) + r"(?![\w.\-])")
+            # Scripts write the home folder in many ways, so its part of the path is not asked for.
+            named = low.removeprefix(self.home.casefold() + "/")
+            named = named if "/" in named else low
+            pattern = re.compile(r"(?<![\w.\-])" + re.escape(named) + r"(?![\w.\-])")
             for label, text in self.texts:
-                if low in text and pattern.search(text):
+                if named in text and pattern.search(text):
                     return label
             for link, target in self.links:
                 if target == low or target.startswith(low + "/"):
@@ -404,12 +411,13 @@ class CloneScan:
 
     def __init__(
         self, ctx: Any, *, never: Any = None, refused: Callable[[str], bool] | None = None,
-        keep_remotes: Sequence[str] = (), owners: Sequence[str] = (), active_days: float = 7.0,
-        users: Users | None = None,
+        keep_remotes: Sequence[str] = (), only_repos: Sequence[str] = (), owners: Sequence[str] = (),
+        active_days: float = 7.0, users: Users | None = None,
     ) -> None:
         self.ctx = ctx
         self.never = never
         self.refused = refused if refused is not None else (lambda path: False)
+        self.only_repos = tuple(os.path.abspath(os.path.expanduser(path)) for path in only_repos)
         self.keep_remotes = tuple("/" + name.casefold().strip("/") for name in keep_remotes)
         self.owners = {name.casefold() for name in owners}
         self.active_days = active_days
@@ -467,7 +475,7 @@ class CloneScan:
 
     def run(self) -> list[Row]:
         """Every clone, checkout, loose folder and file that is only here, with its reasons."""
-        repos, loose = discover(self.ctx)
+        repos, loose = discover(self.ctx, self.only_repos)
         rows: list[Row] = []
         queue = list(repos)
         while queue:
