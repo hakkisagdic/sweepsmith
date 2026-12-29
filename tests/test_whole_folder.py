@@ -130,9 +130,9 @@ class TestInUseScope(unittest.TestCase):
     def test_case_differences_count_as_the_same_folder_on_macos(self) -> None:
         self.runner.open_files = {50: ["/Data/Runs/A/log.txt"]}
         run = "/data/runs/a"
-        self.assertFalse(self._checker().check(run, scope=run).in_use)
-        with mock.patch.object(inuse_module.sys, "platform", "darwin"):
-            self.assertTrue(self._checker().check(run, scope=run).in_use)
+        for platform, expected in (("linux", False), ("darwin", True)):
+            with mock.patch.object(inuse_module.sys, "platform", platform):
+                self.assertEqual(self._checker().check(run, scope=run).in_use, expected, platform)
 
     def test_unsure_stays_unsure_with_a_scope(self) -> None:
         class Broken(ProcRunner):
