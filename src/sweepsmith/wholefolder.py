@@ -15,6 +15,7 @@ from time import monotonic as _monotonic
 from typing import Any
 
 from sweepsmith.detect import normalize_fs_path
+from sweepsmith.exclude import same_name_key
 from sweepsmith.gitstate import (
     inspect_repo_refs,
     inspect_worktree_status,
@@ -107,10 +108,11 @@ def _contains_configured_path(folder: Path, ctx: ScanContext) -> bool:
         *getattr(machine, "protected", ()),
         ctx.state_dir,
     ]
-    bases = {normalize_fs_path(folder), normalize_fs_path(os.path.realpath(folder))}
+    # In one spelling per name, as a Mac finds the folder under any case and Unicode form.
+    bases = {same_name_key(normalize_fs_path(form)) for form in (folder, os.path.realpath(folder))}
     for raw in configured:
-        for form in {normalize_fs_path(raw), normalize_fs_path(os.path.realpath(raw))}:
-            if any(form.startswith(base.rstrip("/") + "/") for base in bases):
+        for form in (raw, os.path.realpath(raw)):
+            if any(same_name_key(normalize_fs_path(form)).startswith(base.rstrip("/") + "/") for base in bases):
                 return True
     return False
 

@@ -30,7 +30,7 @@ from sweepsmith.detect import (
     is_symlink_escaping,
     normalize_fs_path,
 )
-from sweepsmith.exclude import EXCLUDED_REASON
+from sweepsmith.exclude import EXCLUDED_REASON, same_name_key
 from sweepsmith.gitstate import WORKTREE_FLAG_ORDER
 from sweepsmith.model import (
     ActionKind,
@@ -244,7 +244,8 @@ def _is_protected_without_blanket(
         return True
 
     for extra in extra_protected:
-        if _is_equal_or_under(norm_path, normalize_fs_path(extra)):
+        # A Mac finds the folder under any case and either Unicode form of its name.
+        if _is_equal_or_under(same_name_key(norm_path), same_name_key(normalize_fs_path(extra))):
             return True
 
     return False

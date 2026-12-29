@@ -1,6 +1,8 @@
 """Tests for allowlisted command runner, lsof in-use cache, and safety engine."""
 
+import unicodedata
 import unittest
+from pathlib import Path
 
 try:
     import helpers
@@ -533,6 +535,22 @@ class TestEngine(helpers.SandboxTestCase):
         )
         self.assertEqual(item_du.verdict, Verdict.KEEP)
         self.assertTrue(item_du.reason.startswith("unsure: "))
+
+    def test_protected_folder_is_protected_under_every_spelling_a_mac_accepts(self) -> None:
+        kept = self.home / "Work" / unicodedata.normalize("NFC", "Önbellek Şeyi")
+        for spelled in (str(kept).lower(), str(kept).upper(), unicodedata.normalize("NFD", str(kept))):
+            self.assertTrue(
+                is_protected(
+                    kept / "part", home=self.home, state_dir=self.state_dir, extra_protected=(Path(spelled),)
+                ),
+                spelled,
+            )
+        self.assertFalse(
+            is_protected(
+                kept.with_name("Onbellek Seyi"), home=self.home, state_dir=self.state_dir,
+                extra_protected=(kept,),
+            )
+        )
 
     def test_scan_all_filters_protected_paths_from_any_provider(self) -> None:
         protected_target = self.home / ".ssh"
