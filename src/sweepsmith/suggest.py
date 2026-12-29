@@ -264,7 +264,7 @@ class Judge:
             if _nested(real, os.path.realpath(folder)):
                 self.leave(path, "another job cleans it")
                 return None, ""
-        if self._is_refused(path) or self._is_refused(real):
+        if self.is_refused(path) or self.is_refused(real):
             self.leave(path, "refused before")
             return None, ""
         used = self.ctx.inuse.check(path, scope=path)
@@ -310,7 +310,7 @@ class Judge:
         named = {same_name_key(path) for path in named}
         return named, {above for path in named for above in _folders_above(path)}
 
-    def _is_refused(self, path: str) -> bool:
+    def is_refused(self, path: str) -> bool:
         """Neither a refused path, nor a folder around it, nor a part of it is offered."""
         named, around = self._refused
         key = same_name_key(path)

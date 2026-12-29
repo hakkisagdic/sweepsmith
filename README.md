@@ -100,6 +100,26 @@ The text report counts symbolic links that point outside the scan roots in one l
 
 Sizes of Docker images and Ollama models are what removing that one image or model would free; [docs/REPORT.md](docs/REPORT.md#sizes-of-shared-data) explains how shared data is counted.
 
+## What is only on this disk (`clones`)
+
+Before a clone can leave the disk, everything in it has to be somewhere else. `sweepsmith clones` looks at every git clone, bare clone, linked checkout and loose folder below the roots and writes one tab-separated list. It is read-only: no fetch, no lock, no change; it asks each origin once for its refs (`git ls-remote`).
+
+```
+sweepsmith clones --root ~/Projects --ours my-account --out ~/clones.tsv
+sweepsmith clones --root ~/Projects --out ~/clones.tsv --no-sizes --budget-seconds 600   # least disk load
+```
+
+`--keep-remote owner/name` keeps every clone of a repository, and `--named-in PATH` counts a clone as used when the settings of another program (a file, or a folder of them) name it.
+
+Each line has one suggestion, the most careful one that any finding asks for:
+
+- **can go**: everything is on origin right now. Remembered remote branches do not count as proof.
+- **push first**: commits, branches, tags, other refs, a stash, changed or new files are only here, or the origin has moved on since the last fetch.
+- **ask**: files with keys, ignored data files, no origin (or one on this disk), own work in someone else's repository, submodules, git-lfs, files git was told to hide, or a folder that is in no repository.
+- **keep**: a running process, a scheduled job, a shell setting, a linked command, an installed tool or a container uses it; it was worked on in the last `--active-days` (default 7); it is locked, in the middle of a merge, lends its objects, or is on your list (`never_suggest`, `protected`, `exclude_file`); or git or the origin gave no answer.
+
+Files that are only here get lines of their own under their clone, those with keys first. The list holds paths, counts and sizes, never contents, and a login in a remote address is left out. The first column is empty: it is for your answer.
+
 ## Suggestions a person can answer (`suggest`, `answer`)
 
 `scan` and `plan` speak to scripts. `sweepsmith suggest` speaks to the owner of the machine: a numbered list of at most ten lines, in English or Turkish (`--lang tr`), that can be sent as a message and answered with "1, 3, 5".

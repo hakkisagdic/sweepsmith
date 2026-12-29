@@ -21,6 +21,7 @@ _PS_PLAIN_FLAGS = frozenset({"-ww", "-w", "-ax", "-xa", "-A", "-a", "-x"})
 _PS_FORMAT_FLAGS = frozenset({"-o", "-axo", "-xao", "-Ao"})
 _PS_FORMAT_RE = re.compile(r"^[A-Za-z%_]+=?(,[A-Za-z%_]+=?)*$")
 _PS_PIDLIST_RE = re.compile(r"^[0-9]+(,[0-9]+)*$")
+_GIT_OBJECT_RE = re.compile(r"^[0-9a-f]{40,64}$")
 # A scan started from a git hook inherits these; they would point `git -C` at another repository.
 _GIT_LOCATION_ENV = (
     "GIT_DIR",
@@ -136,6 +137,11 @@ def _is_allowed_git(args: Sequence[str]) -> bool:
         return list(tail) == ["-v", "-z"]
 
     if sub == "rev-list":
+        if list(tail[:1]) == ["--ignore-missing"]:
+            return all(
+                arg in {"--no-walk", "--reflog", "--not"} or _GIT_OBJECT_RE.match(arg)
+                for arg in tail[1:]
+            )
         return (
             len(tail) == 4
             and list(tail[:3]) == ["-n1", "--reflog", "--not"]
@@ -232,6 +238,9 @@ def run_readonly(
     run_env = dict(os.environ if env is None else env)
     if cmd_name == "git":
         run_env["GIT_OPTIONAL_LOCKS"] = "0"
+        run_env["GIT_TERMINAL_PROMPT"] = "0"
+        # A partial clone would download what it is asked about.
+        run_env["GIT_NO_LAZY_FETCH"] = "1"
         for name in _GIT_LOCATION_ENV:
             run_env.pop(name, None)
 
