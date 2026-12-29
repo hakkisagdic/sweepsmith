@@ -16,7 +16,8 @@
 - Folders that would be moved as a whole (authored folders and `temp_prefixes` folders) are looked through first. A repository inside with uncommitted, unpushed or unlanded work, a configured root, a protected or an excluded path, or anything newer than the rule's age keeps the folder.
 - The same look also keeps a folder with a commit left only in the reflog, the repository of a removed submodule, files hidden with `--skip-worktree` or `--assume-unchanged`, a name that `lsof` writes differently, or a change made while the scan ran. A repository without a reflog stays too.
 - `sweepsmith suggest`: a numbered list of at most ten lines (English or Turkish) of what could go, with the space it really frees apart from APFS clones and hard links, the last use, the effect and the risk. It reads the scan, places on a Mac the rules do not cover, JSON inventories of other tools and the preview list of Mole. New machine settings `never_suggest`, `suggest_handled`, `suggest_inventories`, `suggest_inventory_kinds`, `suggest_low_gain_gb`, `suggest_valid_days`, `suggest_language`, `mole_preview` and `trash_cmd`.
-- `sweepsmith answer LIST --approve "1, 3" --decline "2"`: checks each approved path again and moves it with `trash_cmd`; a trial without `--yes`. An answer counts for one list only, and refused lines are not suggested again.
+- `sweepsmith answer LIST --approve "1, 3" --decline "2"`: checks each approved path again and moves it with `trash_cmd`; a trial without `--yes`. An answer counts for one list only, and refused lines are not suggested again, also not one folder of a refused group.
+- Refusals, `protected`, `never_suggest` and `exclude_file` hold for a folder under every spelling a Mac accepts: any case, and both Unicode forms of letters such as ö and ş.
 - `command_timeout_seconds` machine setting (1 to 600 seconds, default 10): the time limit of every command except `lsof`.
 
 ### Changed

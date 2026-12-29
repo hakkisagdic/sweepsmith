@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from sweepsmith.detect import normalize_fs_path
-from sweepsmith.exclude import ExcludeList
+from sweepsmith.exclude import ExcludeList, same_name_key
 
 SECRET = "holds keys or passwords"
 CHAT = "holds conversations"
@@ -262,7 +262,9 @@ _CONTAINERS_ROOT = frozenset(
 )
 _SYSTEM_PREFIXES = ("/System", "/bin", "/sbin", "/usr/bin", "/usr/lib", "/usr/sbin", "/etc",
                     "/private/etc", "/dev", "/cores", "/private/var/db", "/var/db", "/private/var/vm",
-                    "/Library")
+                    "/Library", "/.vol")
+_ROOT_KEYS = frozenset(same_name_key(folder) for folder in _CONTAINERS_ROOT)
+_SYSTEM_KEYS = tuple(same_name_key(folder) for folder in _SYSTEM_PREFIXES)
 
 
 def _is_under(path: str, folder: str) -> bool:
@@ -313,18 +315,23 @@ class NeverGuard:
     machine_config_path: Path | None = None
 
     def _forms(self, path: Path | str) -> tuple[str, ...]:
-        raw = os.path.normpath(os.fspath(path))
-        return tuple(dict.fromkeys((raw, normalize_fs_path(raw), normalize_fs_path(os.path.realpath(raw)))))
+        """The path as written and as it is on the disk, each in one spelling per name.
+
+        A Mac finds the same folder under any case and either Unicode form, so nothing here may
+        depend on how a source or the machine file writes it.
+        """
+        raw = same_name_key(os.path.normpath(os.fspath(path)))
+        real = same_name_key(os.path.realpath(path))
+        return tuple(dict.fromkeys((raw, normalize_fs_path(raw), normalize_fs_path(real))))
 
     def _homes(self) -> tuple[str, ...]:
         return self._forms(self.home)
 
     def _rel_home(self, path: str) -> str | None:
         for home in self._homes():
-            # Compared without case: another tool may write `/users/me` for the same folder.
-            if path.casefold() == home.casefold():
+            if path == home:
                 return ""
-            if path.casefold().startswith(home.casefold().rstrip("/") + "/"):
+            if path.startswith(home.rstrip("/") + "/"):
                 return path[len(home.rstrip("/")) + 1 :]
         return None
 
@@ -350,13 +357,13 @@ class NeverGuard:
         return None
 
     def _reason_for(self, form: str) -> str | None:
-        if form in _CONTAINERS_ROOT:
+        if form in _ROOT_KEYS:
             return TOO_WIDE
         rel = self._rel_home(form)
         if rel is None:
             if any(_is_under(home, form) for home in self._homes()):
                 return TOO_WIDE
-            if any(_is_under(form, prefix) for prefix in _SYSTEM_PREFIXES):
+            if any(_is_under(form, prefix) for prefix in _SYSTEM_KEYS):
                 return SYSTEM
         elif any(rel.casefold() == item.casefold() for item in _CONTAINERS_HOME):
             return TOO_WIDE
@@ -389,7 +396,7 @@ class NeverGuard:
         if not in_cache:
             # A plain word ("mail", "cursor") names an app only among the app folders; a project
             # may be called the same.
-            app_area = rel is not None and parts[:1] and parts[0] in {"Library", ".config", ".local"}
+            app_area = rel is not None and parts[:1] and parts[0] in {"library", ".config", ".local"}
             for idx, part in enumerate(parts):
                 low = part.casefold()
                 if (
@@ -413,12 +420,12 @@ class NeverGuard:
 
         A model or an image often has no path that tells whose it is: its name does.
         """
-        words = {word.casefold() for text in texts for word in _NAME_BREAK_RE.split(text) if word}
+        words = {same_name_key(word) for text in texts for word in _NAME_BREAK_RE.split(text) if word}
         for listed in (self.owner_list, self.exclude):
             if listed is None:
                 continue
-            starts = tuple(prefix.casefold() for prefix in listed.name_prefixes)
-            if words & {name.casefold() for name in listed.names} or any(
+            starts = tuple(same_name_key(prefix) for prefix in listed.name_prefixes)
+            if words & {same_name_key(name) for name in listed.names} or any(
                 word.startswith(starts) for word in words
             ):
                 return OWNER

@@ -114,15 +114,15 @@ class Store:
         return known
 
     def decline(self, lines: Iterable[Line], *, now: float) -> None:
-        """Remember refused lines, and each path or name of a combined line."""
+        """Remember refused lines with every path in them, and each name of a combined line."""
         rows = []
         for line in lines:
             name = line.names[0] if line.names else line.where
-            keys = [line.key]
+            # Another source may bring one folder of the line back alone, so its paths count too.
+            keys = [line.key, *(f"path:{member.path}" for member in line.members)]
             if line.key.startswith("small:"):
-                keys += [f"path:{member.path}" for member in line.members]
                 keys += [f"{line.kind}:{one}" for one in line.names]
-            rows += [{"key": key, "name": name, "at": now} for key in keys]
+            rows += [{"key": key, "name": name, "at": now} for key in dict.fromkeys(keys)]
         self._append(self.declined_file, rows)
 
     def allow_again(self, name: str, *, now: float) -> int:

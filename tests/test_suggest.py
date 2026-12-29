@@ -9,8 +9,10 @@ import re
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
+from unittest import mock
 
 try:
     import helpers
@@ -764,6 +766,71 @@ class TestAnswer(FakeMacTestCase):
         number = offer(self.home / "other-way/data")[0]["number"]
         self.answer("--decline", str(number), "--yes")
         self.assertEqual(offer(folder), [])
+
+    def _offered(self, path: Path) -> list[dict[str, object]]:
+        """Lines for one folder that an inventory names."""
+        row = {"kind": "other", "name": "row", "path": str(path), "reinstall": "a",
+               "size_bytes": 1, "risk": "low", "recommendation": "remove"}
+        self.found = self.suggest("--inventory", str(self.inventory([row])))
+        return [x for x in self.found["lines"] if x["kind"] == "other"]
+
+    def test_a_folder_of_a_refused_group_is_not_offered_alone_by_another_source(self) -> None:
+        group = next(x for x in self.found["lines"] if x["key"] == "merge:temp")
+        job = self.temp / "job-1"
+        self.assertEqual({m["path"] for m in group["members"]}, {str(job), str(self.temp / "job-2")})
+        self.answer("--decline", str(group["number"]), "--yes")
+        self.assertEqual(self._offered(job), [])
+
+    def test_a_kept_folder_is_the_same_one_under_every_spelling_a_mac_accepts(self) -> None:
+        folder = self.home / "Work" / unicodedata.normalize("NFC", "Önbellek Şeyi")
+        self.put(folder / "part/x", 3)
+        tail = str(folder)[len(str(self.home)) :]
+        spellings = [
+            str(self.home) + other
+            for other in (tail.lower(), tail.upper(), unicodedata.normalize("NFD", tail))
+        ]
+        self.assertTrue(self._offered(folder))
+        self.answer("--decline", str(self.found["lines"][0]["number"]), "--yes")
+        for spelled in spellings:
+            with self.subTest(refused=spelled):
+                file = self.state_dir / "suggestions" / "declined.jsonl"
+                file.write_text(
+                    json.dumps({"key": f"path:{spelled}", "name": "row"}) + "\n", encoding="utf-8"
+                )
+                for path in (folder, folder.parent, folder / "part"):
+                    self.assertEqual(self._offered(path), [], path)
+                file.unlink()
+        for spelled in spellings:
+            with self.subTest(protected=spelled):
+                self.write_machine(protected=[spelled])
+                for path in (folder, folder.parent, folder / "part"):
+                    self.assertEqual(self._offered(path), [], path)
+        self.write_machine(protected=[])
+        self.assertTrue(self._offered(folder))
+
+    def test_on_a_mac_an_exclude_entry_holds_for_both_unicode_forms(self) -> None:
+        with mock.patch("sys.platform", "darwin"):
+            for line in ("Önbellek", "~/Work/Önbellek", "Önb*"):
+                listed = parse_exclude_lines([line], home=self.home)
+                for form in ("NFC", "NFD"):
+                    name = unicodedata.normalize(form, "ÖNBELLEK")
+                    self.assertTrue(listed.matches(self.home / "work" / name / "part"), (line, form))
+                    self.assertFalse(listed.matches(self.home / "work" / "Onbel"), (line, form))
+
+    def test_a_disk_that_ignores_case_brings_no_refused_folder_back(self) -> None:
+        folder = self.home / "Work" / unicodedata.normalize("NFC", "Önbellek Şeyi")
+        self.put(folder / "part/x", 3)
+        other = self.home / "WORK" / unicodedata.normalize("NFD", "önbellek şeyi")
+        if not other.exists():
+            self.skipTest("this disk tells the two names apart")
+        self._offered(folder)
+        self.answer("--decline", str(self.found["lines"][0]["number"]), "--yes")
+        for path in (other, other.parent, other / "PART"):
+            self.assertEqual(self._offered(path), [], path)
+        self.assertEqual(self.sweep("answer", "--allow-again", str(folder)).returncode, 0)
+        self.write_machine(never_suggest=["~/Work/Önbellek Şeyi"])
+        for path in (other, other / "PART"):
+            self.assertEqual(self._offered(path), [], path)
 
     def test_a_command_is_only_named_while_its_thing_is_as_it_was(self) -> None:
         rows = []

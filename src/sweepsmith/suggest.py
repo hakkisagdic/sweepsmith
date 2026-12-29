@@ -19,6 +19,7 @@ from functools import cached_property
 from pathlib import Path, PurePath
 from typing import Any
 
+from sweepsmith.exclude import same_name_key
 from sweepsmith.neversuggest import NeverGuard
 from sweepsmith.proposals import Proposal
 from sweepsmith.realsize import Measure, measure
@@ -305,12 +306,15 @@ class Judge:
         named = {key[5:] for key in self.declined if key.startswith("path:/")}
         # On a Mac /var is a link: the same folder may come back spelled the other way.
         named |= {os.path.realpath(path) for path in named}
+        # It also finds a folder under any case and either Unicode form of its name.
+        named = {same_name_key(path) for path in named}
         return named, {above for path in named for above in _folders_above(path)}
 
     def _is_refused(self, path: str) -> bool:
         """Neither a refused path, nor a folder around it, nor a part of it is offered."""
         named, around = self._refused
-        return path in named or path in around or any(up in named for up in _folders_above(path))
+        key = same_name_key(path)
+        return key in named or key in around or any(up in named for up in _folders_above(key))
 
     def _measured(self, p: Proposal, members: list[Member]) -> tuple[list[Member], Measure]:
         """Measure the members together, without those that hold something never offered."""
@@ -442,7 +446,8 @@ def _folders_above(path: str) -> list[str]:
 
 
 def _nested(one: str, other: str) -> bool:
-    """True when one path is the other or lies above or below it."""
+    """True when one path is the other or lies above or below it, however they are spelled."""
+    one, other = same_name_key(one), same_name_key(other)
     return (
         one == other
         or one.startswith(other.rstrip("/") + "/")

@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,9 +33,16 @@ def _norm(path: Path | str) -> str:
     return os.path.normpath(os.fspath(path))
 
 
+def same_name_key(text: str) -> str:
+    """Equal for two spellings that a Mac's default volume takes for one name (case, Unicode form)."""
+    if text.isascii():
+        return text.lower()
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", text).casefold())
+
+
 def _fold(text: str) -> str:
-    """Case-fold on macOS, whose default volumes are case-insensitive."""
-    return text.casefold() if sys.platform == "darwin" else text
+    """One spelling per name on macOS, whose default volumes ignore case and Unicode form."""
+    return same_name_key(text) if sys.platform == "darwin" else text
 
 
 def _path_forms(path: Path | str) -> tuple[str, ...]:
@@ -205,4 +213,5 @@ __all__ = [
     "load_exclude_file",
     "parse_exclude_lines",
     "report_exclude_error",
+    "same_name_key",
 ]
