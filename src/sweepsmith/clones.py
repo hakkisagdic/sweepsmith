@@ -191,7 +191,7 @@ def discover(ctx: Any, only_repos: Sequence[str] = ()) -> tuple[list[str], list[
             found = [top]
             rest: list[str] = []
         else:
-            found, rest = _below(top, ctx)
+            found, rest = _below(top, ctx, only_repos)
             if rest == [top]:
                 rest = [entry.path for entry in _entries(top, ctx)]
         repos += [path for path in found if _new(path, seen)]
@@ -217,10 +217,10 @@ def _repo_at(path: str) -> bool:
         return False
 
 
-def may_enter(path: str, ctx: Any) -> bool:
+def may_enter(path: str, ctx: Any, tops: Sequence[str] = ()) -> bool:
     return can_descend(
         path, home=ctx.home, state_dir=ctx.state_dir, machine_config_path=ctx.machine_config_path,
-        extra_protected=ctx.machine.protected, roots=ctx.roots,
+        extra_protected=ctx.machine.protected, roots=(*ctx.roots, *map(Path, tops)),
     )
 
 
@@ -233,7 +233,7 @@ def _entries(path: str, ctx: Any) -> list[os.DirEntry[str]]:
         return []
 
 
-def _below(top: str, ctx: Any) -> tuple[list[str], list[str]]:
+def _below(top: str, ctx: Any, tops: Sequence[str] = ()) -> tuple[list[str], list[str]]:
     """Repositories below a folder, and what stands beside them. No repository: ([], [top])."""
     entries = _entries(top, ctx)
     repos: list[str] = []
@@ -244,12 +244,12 @@ def _below(top: str, ctx: Any) -> tuple[list[str], list[str]]:
         if (
             entry.is_dir(follow_symlinks=False)
             and entry.name not in _NO_LOOK
-            and may_enter(entry.path, ctx)
+            and may_enter(entry.path, ctx, tops)
         ):
             if _repo_at(entry.path):
                 found, rest = [entry.path], []
             else:
-                found, rest = _below(entry.path, ctx)
+                found, rest = _below(entry.path, ctx, tops)
         repos += found
         loose += rest
     return (repos, loose) if repos else ([], [top])

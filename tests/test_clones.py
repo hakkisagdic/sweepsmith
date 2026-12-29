@@ -271,8 +271,10 @@ class TestAsk(ClonesTestCase):
         self.put(desk / "letter.txt", 0.1)
         repo = self.clone("tool", at=desk / "old" / "tool")
         self.put(desk / "old" / "diary.txt", 0.1)
-        found = {row["path"] for row in self.rows("--repos-in", "~/Desktop", "--repos-in", "~/nowhere")}
-        self.assertEqual(found, {str(self.work / "shop"), str(repo)})
+        away = self.clone("agent", at=self.home / ".robot" / "trees" / "agent")
+        found = {row["path"] for row in self.rows(
+            "--repos-in", "~/Desktop", "--repos-in", "~/.robot/trees", "--repos-in", "~/nowhere")}
+        self.assertEqual(found, {str(self.work / "shop"), str(repo), str(away)})
         self.assertNotIn("letter", self.out.read_text(encoding="utf-8"))
         self.assertIn("nowhere", self.said)
 
