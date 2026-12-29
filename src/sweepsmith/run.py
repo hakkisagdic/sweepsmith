@@ -158,15 +158,6 @@ def _is_allowed_docker(args: Sequence[str]) -> bool:
     return False
 
 
-# Mole's `clean`, `purge` and `installer` delete for good, so only these exact command lines pass:
-# one more word (`clean --dry-run --whitelist`) could mean something else in another version.
-_MO_READ_ONLY = (("--version",), ("analyze", "--json"), ("clean", "--dry-run"))
-
-
-def _is_allowed_mo(args: Sequence[str]) -> bool:
-    return tuple(args) in _MO_READ_ONLY
-
-
 def _is_allowed_ps(args: Sequence[str]) -> bool:
     idx = 0
     seen_format = False
@@ -215,7 +206,9 @@ def is_allowed_argv(argv: Sequence[str]) -> bool:
     if cmd == "ollama":
         return rest == ["list"]
     if cmd == "mo":
-        return _is_allowed_mo(rest)
+        # Mole deletes for good, and some versions start to clean when asked for `clean --help`.
+        # One command line passes, word for word.
+        return rest == ["clean", "--dry-run"]
     if cmd == "ps":
         return _is_allowed_ps(rest)
     if cmd == "launchctl":

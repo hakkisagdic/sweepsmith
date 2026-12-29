@@ -44,7 +44,6 @@ class TestRunAllowlist(helpers.SandboxTestCase):
             ["du", "-skP", "/tmp/x"],
             ["df", "-k", "/tmp"],
             ["ollama", "list"],
-            ["mo", "--version"],
             ["mo", "clean", "--dry-run"],
         ]
         for argv in allowed_cases:
@@ -77,6 +76,7 @@ class TestRunAllowlist(helpers.SandboxTestCase):
             ["docker", "rm", "cid"],
             ["docker", "system", "prune", "-f"],
             ["mo", "clean"],
+            ["mo", "--version"],
             ["ollama", "rm", "llama"],
             ["sh", "-c", "echo hi"],
         ]

@@ -469,6 +469,10 @@ def from_inventory(text: str, *, kinds: dict[str, str], now: float) -> list[Prop
     return [p for p in (_inventory_row(row, kinds) for row in rows) if p is not None]
 
 
+def _is_git(command: str) -> bool:
+    return os.path.basename(command.split(maxsplit=1)[0]) == "git" if command else False
+
+
 def _inventory_row(row: Any, kinds: dict[str, str]) -> Proposal | None:
     if not isinstance(row, dict) or not isinstance(row.get("name"), str) or not row["name"]:
         return None
@@ -505,7 +509,7 @@ def _inventory_row(row: Any, kinds: dict[str, str]) -> Proposal | None:
         paths = named
         if not named:
             leave = leave or "its trash command names no path"
-    elif path.startswith("/") and os.path.isdir(os.path.join(path, ".git")):
+    elif _is_git(command) and os.path.isdir(os.path.join(path, ".git")):
         # Branches of a repository: the folder itself is not what goes.
         paths = ()
     else:

@@ -287,8 +287,8 @@ def _has_remote(repo: Path) -> bool:
         return False
 
 
-def inspect_cache_folder(folder: Path, ctx: Any) -> tuple[str | None, str]:
-    """(why a cache must stay, what is not known about it): a repository inside can be somebody's work.
+def inspect_repos_inside(folder: Path, ctx: Any) -> tuple[str | None, str]:
+    """(why a folder must stay, what is not known about it): a repository inside can be somebody's work.
 
     A tool's own clone often has no branch that git could compare, so a question without an answer
     keeps only a repository that has no other home; for the rest it is passed on.
@@ -344,5 +344,5 @@ def inspect_whole_folder(folder: Path, ctx: Any) -> FolderEvidence:
     return FolderEvidence(walk.newest_mtime)
 
 
-__all__ = ["MAX_WALK_ENTRIES", "FolderEvidence", "changed_since", "inspect_cache_folder",
-           "inspect_checkout", "inspect_whole_folder"]
+__all__ = ["MAX_WALK_ENTRIES", "FolderEvidence", "changed_since", "inspect_checkout",
+           "inspect_repos_inside", "inspect_whole_folder"]

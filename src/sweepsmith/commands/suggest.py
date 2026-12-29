@@ -45,7 +45,6 @@ COMMAND_HELP = (
     "Removes nothing; `sweepsmith answer` acts on the numbers a person picks."
 )
 DEFAULT_BUDGET_SECONDS = 1800.0
-LARGE_SHOWN = 10
 
 
 class SetupError(ValueError):
@@ -150,7 +149,6 @@ def make_list(ctx: ScanContext, guard: NeverGuard, judge: Judge, args: argparse.
     """Ask every source, judge, number."""
     notes: list[str] = []
     mole_paths: list[MolePath] = []
-    large: list[MolePath] = []
     if not args.no_mole:
         # Before the process list is taken: Mole reads the folders it looks at.
         mole = read_mole(
@@ -158,10 +156,9 @@ def make_list(ctx: ScanContext, guard: NeverGuard, judge: Judge, args: argparse.
             home=ctx.home,
             now=ctx.now,
             ask_preview=ctx.machine.mole_preview,
-            analyze_file=Path(args.mole_analyze) if args.mole_analyze else None,
             preview_file=Path(args.mole_preview) if args.mole_preview else None,
         )
-        mole_paths, large = mole.paths, mole.large
+        mole_paths = mole.paths
         notes.extend(mole.notes)
     ctx.inuse.preload()
     items = scan_all(ctx) if ctx.roots else []
@@ -183,10 +180,6 @@ def make_list(ctx: ScanContext, guard: NeverGuard, judge: Judge, args: argparse.
         left=judge.left,
         trash_bytes=trash.size_bytes if trash.known else None,
         processes=_processes(items),
-        large=[
-            {"path": judge.short(row.path), "bytes": row.size_bytes}
-            for row in sorted(large, key=lambda r: -(r.size_bytes or 0))[:LARGE_SHOWN]
-        ],
         notes=notes,
         list_id=list_id_of(lines),
     )
@@ -251,9 +244,7 @@ def register(parser: argparse.ArgumentParser) -> None:
                         help=f"Longest message in lines (default {DEFAULT_MAX_LINES}).")
     parser.add_argument("--inventory", action="append", metavar="FILE",
                         help="JSON inventory of another tool (repeatable; added to machine.toml).")
-    parser.add_argument("--no-mole", action="store_true", help="Do not ask Mole.")
-    parser.add_argument("--mole-analyze", metavar="FILE",
-                        help="Saved output of `mo analyze --json` instead of running it.")
+    parser.add_argument("--no-mole", action="store_true", help="Do not use Mole's list.")
     parser.add_argument("--mole-preview", metavar="FILE",
                         help="Saved preview list of `mo clean --dry-run` instead of running it.")
     parser.set_defaults(func=run_suggest)

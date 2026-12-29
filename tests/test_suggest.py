@@ -22,7 +22,7 @@ except ImportError:  # pragma: no cover
 from sweepsmith.answers import AnswerError, parse_picks
 from sweepsmith.exclude import parse_exclude_lines
 from sweepsmith.messages import KindText, _EN, _TR
-from sweepsmith.molelist import parse_analyze, parse_preview, parse_size
+from sweepsmith.molelist import parse_preview, parse_size
 from sweepsmith.neversuggest import NeverGuard, is_secret_name
 from sweepsmith.proposals import KNOWN_KINDS
 from sweepsmith.realsize import CloneInfo, measure
@@ -35,7 +35,6 @@ from sweepsmith.run import (
 )
 from sweepsmith.suggest import SuggestionList
 
-ALLOWED_MO = {"--version", "analyze --json", "clean --dry-run"}
 
 
 class TestList(FakeMacTestCase):
@@ -256,13 +255,74 @@ class TestNeverSuggested(FakeMacTestCase):
         self.git(caches / "Alone/repo", "init", "-q")
         self.git(caches / "Alone/repo", "add", ".")
         self.git(caches / "Alone/repo", "commit", "-qm", "never pushed")
+        self.git(caches / "Cloned/repo", "init", "-q")
+        self.git(caches / "Cloned/repo", "remote", "add", "origin", "https://example.com/tool")
+        self.put(caches / "Cloned/repo/new.py", 2)
         self.git(caches / "Tool/bare", "init", "-q", "--bare")
         self.put(caches / "Tool/bare/objects/pack/x", 2)
         project = self.home / "Projects/app/cache"
         self.git(project, "init", "-q")
         self.put(project / "src/work.py", 2)
+        gone = self.home / "Library/Application Support/com.gone.player"
+        self.git(gone / "own.git", "init", "-q", "--bare")
+        self.put(gone / "own.git/objects/pack/x", 2)
+        self.age(gone)
         self.fake_mole(f"{project}  # 2MB\n")
         self.assertEqual(self.paths(self.suggest()), {str(caches / "Tool")})
+
+    def test_a_project_folder_called_cache_is_not_called_a_cache(self) -> None:
+        self.put(self.home / "Projects/app/cache/scan.csv", 2)
+        self.fake_mole(f"{self.home}/Projects/app/cache  # 2MB\n")
+        self.assertEqual([x["kind"] for x in self.suggest()["lines"]], ["other"])
+
+    def test_another_program_cannot_call_a_folder_with_work_rebuilt(self) -> None:
+        rows = []
+        for kind in sorted(KNOWN_KINDS - {"branch", "job", "container", "docker-cache"}):
+            for idx, command in enumerate(("", "trash {}", "rm -rf {}")):
+                for inner in ("", "inner"):
+                    folder = self.home / "work" / f"{kind}-{idx}-{inner}"
+                    self.put(folder / inner / "new.py", 1.5)
+                    self.git(folder / inner, "init", "-q")
+                    rows.append(
+                        {"kind": kind, "name": folder.name, "path": str(folder), "size_bytes": MIB,
+                         "reinstall": "x", "remove": command.format(folder), "risk": "low",
+                         "recommendation": "remove"}
+                    )
+        rows.append(
+            {"kind": "branch", "name": "old branches", "path": rows[0]["path"], "size_bytes": 0,
+             "reinstall": "x", "remove": f"git -C {rows[0]['path']} branch -d old", "risk": "low",
+             "recommendation": "remove"}
+        )
+        found = self.suggest("--inventory", str(self.inventory(rows)))
+        self.assertEqual([line["names"] for line in found["lines"]], [["old branches"]])
+
+    def test_a_cache_with_a_clone_git_cannot_judge_is_asked_and_goes_when_approved(self) -> None:
+        cache = self.home / "Library/Caches/Tool"
+        self.put(cache / "checkout/a.txt", 2)
+        self.git(cache / "checkout", "init", "-q")
+        self.git(cache / "checkout", "add", ".")
+        self.git(cache / "checkout", "commit", "-qm", "one")
+        self.git(cache / "checkout", "remote", "add", "origin", "https://example.com/tool")
+        found = self.suggest()
+        (line,) = found["lines"]
+        self.assertEqual(line["risk"], "ask")
+        self.assertTrue(line["unsure"])
+        proc = self.sweep("answer", found["list_id"], "--approve", "1", "--yes")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertFalse(cache.exists())
+
+    def test_work_that_appears_after_the_list_keeps_an_approved_folder(self) -> None:
+        folder = self.home / "Projects/app/packages"
+        self.put(folder / "x", 2)
+        rows = [{"kind": "deps", "name": "packages", "path": str(folder), "reinstall": "install",
+                 "size_bytes": 1, "risk": "low", "recommendation": "remove"}]
+        found = self.suggest("--inventory", str(self.inventory(rows)))
+        self.assertEqual(found["lines"][0]["risk"], "safe")
+        self.git(folder / "x-src", "init", "-q")
+        self.put(folder / "x-src/new.py", 0.1)
+        self.age(folder)
+        self.sweep("answer", found["list_id"], "--approve", "1", "--yes")
+        self.assertTrue(folder.exists())
 
     def test_a_checkout_with_work_or_a_file_git_ignores_is_not_offered(self) -> None:
         repo = self.home / "Projects/site"
@@ -291,7 +351,7 @@ class TestNeverSuggested(FakeMacTestCase):
         self.put(library / "Containers/com.microsoft.Outlook/Data/x", 2)
         self.put(library / "Application Support/com.gone.browser/Default/Login Data", 2)
         self.put(library / "Containers/com.gone.player/Data/x", 2)
-        (library / "Containers/com.gone.player/Data/Documents").mkdir()
+        self.put(library / "Containers/com.gone.player/Data/Documents/.DS_Store", 0.001)
         self.age(library)
         self.assertEqual(
             self.paths(self.suggest()), {str(library / "Containers/com.gone.player")}
@@ -361,12 +421,22 @@ class TestNeverSuggested(FakeMacTestCase):
         self.assertTrue(all(line["unsure"] for line in found["lines"]))
 
     @unittest.skipIf(os.geteuid() == 0, "root reads every folder")
-    def test_an_unreadable_folder_is_not_safe(self) -> None:
-        self.put(self.home / "Library/Caches/Half/seen", 3)
-        locked = self.home / "Library/Caches/Half/locked"
-        locked.mkdir(mode=0o000)
-        self.addCleanup(locked.chmod, 0o700)
-        self.assertEqual(self.suggest()["lines"][0]["risk"], "ask")
+    def test_a_folder_that_cannot_be_read_whole_is_not_offered(self) -> None:
+        library = self.home / "Library"
+        self.app("Editor", "com.acme.editor")
+        self.put(library / "Caches/Half/seen", 3)
+        self.put(library / "Containers/com.gone.notes/Data/x", 3)
+        self.put(library / "Caches/Whole/seen", 2)
+        self.age(library)
+        for locked in (library / "Caches/Half/locked",
+                       library / "Containers/com.gone.notes/Data/Documents"):
+            locked.mkdir(mode=0o000)
+            self.addCleanup(locked.chmod, 0o700)
+        found = self.suggest()
+        self.assertEqual(self.paths(found), {str(library / "Caches/Whole")})
+        reasons = {Path(row["what"]).name: row["reason"] for row in found["left"]}
+        self.assertTrue(reasons["Half"].startswith("unsure"), reasons)
+        self.assertEqual(reasons["com.gone.notes"], "holds documents")
 
     def test_a_setting_that_is_not_understood_stops_the_run(self) -> None:
         self.build_home()
@@ -395,23 +465,24 @@ class TestMole(FakeMacTestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertFalse((self.home / "Library/Logs/Old").exists())
         calls = set(self.mo_log.read_text(encoding="utf-8").split("\n")) - {""}
-        self.assertEqual(calls, ALLOWED_MO)
+        self.assertEqual(calls, {"clean --dry-run"})
         self.assertFalse(self.mo_ruined.exists())
 
     def test_without_the_setting_the_preview_is_not_asked_for(self) -> None:
         self.build_home()
-        self.fake_mole("")
-        self.suggest()
-        calls = set(self.mo_log.read_text(encoding="utf-8").split("\n")) - {""}
-        self.assertEqual(calls, {"--version", "analyze --json"})
+        self.put(self.home / "Library/Logs/Old/log", 3)
+        self.fake_mole(f"{self.home}/Library/Logs/Old  # 3MB\n")
+        self.assertIn(str(self.home / "Library/Logs/Old"), self.paths(self.suggest()))
+        self.assertFalse(self.mo_log.exists())
 
-    def test_every_deleting_command_line_is_refused(self) -> None:
+    def test_every_other_command_line_is_refused(self) -> None:
         refused = [
             ["clean"], ["purge"], ["purge", "--yes"], ["purge", "--dry-run"], ["installer"],
             ["installer", "--dry-run"], ["uninstall", "x"], ["uninstall", "--permanent", "x"],
             ["optimize"], ["slim"], ["update"], ["remove"], ["analyze"], ["analyze", "/"], [],
             ["clean", "--dry-run", "--whitelist"], ["clean", "--dry-run=false"], ["clean", "-n"],
             ["--dry-run", "clean"], ["clean", "--dry-run", "--debug"], ["clean", "--help"],
+            ["--version"], ["--help"], ["help"], ["analyze", "--json"], ["history"],
         ]
         for args in refused:
             for program in ("mo", "/usr/local/bin/mo"):
@@ -420,15 +491,18 @@ class TestMole(FakeMacTestCase):
         with self.assertRaises(DisallowedCommandError):
             run_readonly(["mo", "clean"])
 
-    def test_works_without_mole_and_with_an_old_one(self) -> None:
+    def test_works_without_mole_and_with_an_old_list(self) -> None:
         self.build_home()
+        self.write_machine(mole_preview=True)
         found = self.suggest()
         self.assertTrue(found["lines"])
-        self.assertIn("mole: not installed, going on without it", found["notes"])
-        self.fake_mole("")
-        script = (self.bin_dir / "mo").read_text(encoding="utf-8")
-        (self.bin_dir / "mo").write_text(script.replace("1.75.0", "1.9.0"), encoding="utf-8")
-        self.assertIn("mole: version is unknown or older than 1.25, not used", self.suggest()["notes"])
+        self.assertIn("mole: no preview list, going on without it", found["notes"])
+        self.fake_mole(f"{self.home}/stuff  # 3MB\n")
+        self.put(self.home / "stuff/x", 3)
+        self.set_mtime_age(self.home / ".config/mole/clean-list.txt", 9 - self.clock_days)
+        found = self.suggest()
+        self.assertIn("mole: the preview list is too old, not used", found["notes"])
+        self.assertNotIn(str(self.home / "stuff"), self.paths(found))
 
     def test_a_path_named_by_mole_and_by_the_tool_counts_once(self) -> None:
         self.build_home()
@@ -454,7 +528,7 @@ class TestMole(FakeMacTestCase):
         self.assertEqual(found["lines"], [])
         self.assertIn("a link", [row["reason"] for row in found["left"]])
 
-    def test_reading_the_preview_and_the_analysis(self) -> None:
+    def test_reading_the_preview(self) -> None:
         home = Path("/Users/x")
         rows = parse_preview(
             "# Mole Cleanup Preview\n#\n=== User essentials ===\n"
@@ -471,24 +545,6 @@ class TestMole(FakeMacTestCase):
                 ("/Users/x/.cache/c", "User essentials", 4_000),
             ],
         )
-        text = json.dumps(
-            {
-                "scan_status": "partial",
-                "entries": [
-                    {"name": "Caches", "path": "/Users/x/c", "size": 5, "cleanable": True},
-                    {"name": "Big", "path": "/Users/x/b", "size": 9},
-                    {"name": "odd", "path": 3},
-                    "odd",
-                ],
-            }
-        )
-        cleanable, large, notes = parse_analyze(text, home=home)
-        self.assertEqual([r.path for r in cleanable], ["/Users/x/c"])
-        self.assertEqual([r.path for r in large], ["/Users/x/b"])
-        self.assertEqual(len(notes), 1)
-        for broken in ("", "[]", "{}", '{"entries": 3}'):
-            self.assertEqual(parse_analyze(broken, home=home)[:2], ([], []))
-            self.assertTrue(parse_analyze(broken, home=home)[2])
         self.assertIsNone(parse_size("no size"))
 
 
@@ -699,10 +755,15 @@ class TestAnswer(FakeMacTestCase):
 
         number = offer(folder)[0]["number"]
         self.answer("--decline", str(number), "--yes")
-        for path in (folder, folder.parent, folder / "part"):
+        (self.home / "other-way").symlink_to(folder.parent)
+        for path in (folder, folder.parent, folder / "part", self.home / "other-way/data"):
             self.assertEqual(offer(path), [], path)
         self.assertEqual(self.sweep("answer", "--allow-again", str(folder)).returncode, 0)
         self.assertTrue(offer(folder.parent))
+        # Refused by its other name, it stays away under its real one.
+        number = offer(self.home / "other-way/data")[0]["number"]
+        self.answer("--decline", str(number), "--yes")
+        self.assertEqual(offer(folder), [])
 
     def test_a_command_is_only_named_while_its_thing_is_as_it_was(self) -> None:
         rows = []
@@ -720,6 +781,21 @@ class TestAnswer(FakeMacTestCase):
         self.assertEqual(proc.returncode, 4)
         self.assertNotIn("brew uninstall one", proc.stdout)
         self.assertIn("brew uninstall two", proc.stdout)
+
+    def test_commands_that_no_path_belongs_to_wait_with_the_one_in_use(self) -> None:
+        self.put(self.home / "models/one", 0.6)
+        rows = [
+            {"kind": "model", "name": name, "size_bytes": 1, "reinstall": f"tool pull {name}",
+             "risk": "medium", "remove": f"tool rm {name}", "recommendation": "remove"}
+            for name in ("one", "two")
+        ]
+        rows[0]["path"] = str(self.home / "models/one")
+        self.found = self.suggest("--inventory", str(self.inventory(rows)))
+        number = self.number_of(self.found, self.home / "models/one")
+        self.env["FAKE_LSOF_OPEN_PATHS"] = rows[0]["path"]
+        proc = self.answer("--approve", str(number), "--yes")
+        self.assertEqual((proc.returncode, proc.stderr), (4, ""))
+        self.assertNotIn("tool rm", proc.stdout)
 
     def test_a_refusal_that_cannot_be_read_stops_the_run(self) -> None:
         self.answer("--decline", "1", "--yes")

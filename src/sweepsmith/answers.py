@@ -264,10 +264,11 @@ def _why_not_now(
     )
     if not same or stat.S_ISLNK(st.st_mode):
         return "something else is there now"
-    if scanned is not None and line.recheck_by_scan and member.path not in scanned:
+    by_scan = scanned is not None and line.recheck_by_scan
+    if by_scan and member.path not in scanned:
         return "the scan no longer lists it"
     before = len(judge.left)
-    found, problem = judge.member_now(line.kind, member.path, command)
+    found, problem = judge.member_now(line.kind, member.path, command, scanned=by_scan)
     if found is None:
         return str(judge.left[-1]["reason"]) if len(judge.left) > before else "already gone"
     if problem:

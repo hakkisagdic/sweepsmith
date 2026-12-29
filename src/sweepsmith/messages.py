@@ -307,7 +307,7 @@ def _pick_shown(lines: Sequence[Line], room: int) -> list[Line]:
 
 
 def full_text(found: SuggestionList, lang: str) -> str:
-    """Everything: all lines, their commands, what was left out and why, large folders, notes."""
+    """Everything: all lines, their commands, what was left out and why, notes."""
     words = _WORDS[lang]
     if not found.lines:
         return short_text(found, lang)
@@ -327,7 +327,6 @@ def full_text(found: SuggestionList, lang: str) -> str:
     rows.append("")
     for reason, count in left_counts(found.left).most_common():
         rows.append(f"- {reason_text(reason, lang)}: {count}")
-    rows.extend(f"- {size_text(int(r['bytes'] or 0), lang)} {r['path']}" for r in found.large)
     rows.extend(f"- pid {p['pid']}: {p['command']}" for p in found.processes)
     rows.extend(f"- {note}" for note in found.notes)
     footer = _footer(found, lang)

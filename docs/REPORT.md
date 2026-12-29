@@ -230,7 +230,6 @@ Append-only JSONL recording quarantine lifecycle events with `fsync`:
 | `left` | `array[object]` | What was proposed but not offered: `{"what", "reason", "count"}` (a group has one row per reason, `what` is its first path). |
 | `trash_bytes` | `integer \| null` | Size of the Trash, `null` when it cannot be read. |
 | `processes` | `array[object]` | Stray processes (`pid`, `bytes`, `command`). For reading only; nothing stops them. |
-| `large` | `array[object]` | The largest folders Mole named that are not suggestions (`path`, `bytes`). |
 | `notes` | `array[string]` | Sources that could not be used, and warnings. |
 
 `lines[]`: `number`; `kind` (`cache`, `deps`, `build`, `worktree`, `clone`, `test-temp`, `temp`, `run-folder`, `leftover`, `model`, `docker-image`, `docker-cache`, `container`, `simulator`, `backup`, `app`, `tool`, `dotfile`, `logs`, `branch`, `job`, `download`, `other`); `names`; `where`; `members` (`path`, `dev`, `ino`, `is_dir`); `commands` (for things that do not go to the Trash); `frees` and `shared` in bytes; `last_used` (newest access or change time of the files inside, or `null`); `risk` (`safe` or `ask`); `group` (`main` or `low`); `unsure` (the check that got no answer); `back` (how it is made again, when known); `sources` (`scan`, `mac`, `inventory`, `mole`); `recheck_by_scan`; `key` (what a refusal is remembered by).

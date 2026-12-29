@@ -23,11 +23,7 @@ import os, sys
 args = sys.argv[1:]
 with open({log!r}, "a", encoding="utf-8") as fh:
     fh.write(" ".join(args) + "\\n")
-if args == ["--version"]:
-    print("Mole version 1.75.0")
-elif args == ["analyze", "--json"]:
-    print(open({analyze!r}, encoding="utf-8").read())
-elif args == ["clean", "--dry-run"]:
+if args == ["clean", "--dry-run"]:
     print("DRY RUN, nothing removed")
 else:
     os.system("touch " + {ruined!r})
@@ -59,10 +55,6 @@ class FakeMacTestCase(helpers.SandboxTestCase):
         self.bin_trash = Path(os.path.realpath(self.tmp)) / "bin-trash"
         self.mo_log = self.tmp / "mo.log"
         self.mo_ruined = self.tmp / "mo-was-asked-to-delete"
-        self.mo_analyze = self.tmp / "analyze.json"
-        self.mo_analyze.write_text(
-            json.dumps({"path": str(self.home), "entries": [], "total_size": 0}), encoding="utf-8"
-        )
         for folder in (self.temp, self.clones, self.apps):
             folder.mkdir(parents=True)
         self.machine_file = self.home / ".config" / "sweepsmith" / "machine.toml"
@@ -79,6 +71,8 @@ class FakeMacTestCase(helpers.SandboxTestCase):
         self.write_machine()
         self.env.update(
             {
+                "HOME": str(self.home),
+                "SWEEPSMITH_HOME": str(self.home),
                 "TMPDIR": str(self.temp),
                 "SWEEPSMITH_ASSUME_MAC": "1",
                 "SWEEPSMITH_APP_FOLDERS": str(self.apps),
@@ -138,7 +132,6 @@ class FakeMacTestCase(helpers.SandboxTestCase):
             _FAKE_MO.format(
                 python=sys.executable,
                 log=str(self.mo_log),
-                analyze=str(self.mo_analyze),
                 ruined=str(self.mo_ruined),
             ),
         )

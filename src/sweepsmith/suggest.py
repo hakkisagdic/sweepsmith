@@ -15,13 +15,14 @@ import stat
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass, field, replace
-from pathlib import Path
+from functools import cached_property
+from pathlib import Path, PurePath
 from typing import Any
 
 from sweepsmith.neversuggest import NeverGuard
 from sweepsmith.proposals import Proposal
 from sweepsmith.realsize import Measure, measure
-from sweepsmith.wholefolder import inspect_cache_folder, inspect_checkout, inspect_whole_folder
+from sweepsmith.wholefolder import inspect_checkout, inspect_repos_inside, inspect_whole_folder
 
 SAFE = "safe"
 ASK = "ask"
@@ -95,7 +96,6 @@ class SuggestionList:
     left: list[dict[str, Any]] = field(default_factory=list)
     trash_bytes: int | None = None
     processes: list[dict[str, Any]] = field(default_factory=list)
-    large: list[dict[str, Any]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     list_id: str = ""
 
@@ -109,7 +109,6 @@ class SuggestionList:
             "left": self.left,
             "trash_bytes": self.trash_bytes,
             "processes": self.processes,
-            "large": self.large,
             "notes": self.notes,
         }
 
@@ -124,7 +123,6 @@ class SuggestionList:
             left=list(raw["left"]),
             trash_bytes=raw["trash_bytes"],
             processes=list(raw["processes"]),
-            large=list(raw["large"]),
             notes=list(raw["notes"]),
             list_id=str(raw["list_id"]),
         )
@@ -265,7 +263,7 @@ class Judge:
             if _nested(real, os.path.realpath(folder)):
                 self.leave(path, "another job cleans it")
                 return None, ""
-        if any(_nested(form, old) for form in (path, real) for old in self._declined_paths()):
+        if self._is_refused(path) or self._is_refused(real):
             self.leave(path, "refused before")
             return None, ""
         used = self.ctx.inuse.check(path, scope=path)
@@ -279,26 +277,40 @@ class Judge:
             if evidence.keep_reason:
                 self.leave(path, evidence.keep_reason)
                 return None, ""
-        elif is_dir and p.kind == "cache" and not p.command:
-            keep, unknown = inspect_cache_folder(Path(path), self.ctx)
+        elif is_dir and p.source != "scan":
+            # The scan has judged its own; another program's word for "rebuilt" is not enough.
+            unknown = ""
+            if p.kind == "worktree":
+                keep = inspect_checkout(Path(path), self.ctx)
+            else:
+                keep, unknown = inspect_repos_inside(Path(path), self.ctx)
             if keep:
                 self.leave(path, keep)
                 return None, ""
-            problem = problem or unknown
-        elif is_dir and p.kind == "worktree" and p.command:
-            keep = inspect_checkout(Path(path), self.ctx)
-            if keep:
-                self.leave(path, keep)
-                return None, ""
+            if p.source != "answer":
+                # Said on the line, so who approves it has read it.
+                problem = problem or unknown
         return Member(path, st.st_dev, st.st_ino, is_dir), problem
 
-    def member_now(self, kind: str, path: str, command: str = "") -> tuple[Member | None, str]:
+    def member_now(
+        self, kind: str, path: str, command: str = "", *, scanned: bool = False
+    ) -> tuple[Member | None, str]:
         """Judge one path of an approved line again (the reason for a no goes to ``left``)."""
-        return self._member(Proposal(kind, path, (path,), "answer", command=command), path, [])
+        source = "scan" if scanned else "answer"
+        return self._member(Proposal(kind, path, (path,), source, command=command), path, [])
 
-    def _declined_paths(self) -> tuple[str, ...]:
-        """Refused paths: neither they, nor a folder around them, nor a part of them is offered."""
-        return tuple(key[5:] for key in self.declined if key.startswith("path:/"))
+    @cached_property
+    def _refused(self) -> tuple[set[str], set[str]]:
+        """Refused paths and every folder above them; a refused temp folder can name thousands."""
+        named = {key[5:] for key in self.declined if key.startswith("path:/")}
+        # On a Mac /var is a link: the same folder may come back spelled the other way.
+        named |= {os.path.realpath(path) for path in named}
+        return named, {above for path in named for above in _folders_above(path)}
+
+    def _is_refused(self, path: str) -> bool:
+        """Neither a refused path, nor a folder around it, nor a part of it is offered."""
+        named, around = self._refused
+        return path in named or path in around or any(up in named for up in _folders_above(path))
 
     def _measured(self, p: Proposal, members: list[Member]) -> tuple[list[Member], Measure]:
         """Measure the members together, without those that hold something never offered."""
@@ -423,6 +435,10 @@ def look_for(kind: str, members: Sequence[Member], guard: NeverGuard) -> Any:
         return False
 
     return near_the_top
+
+
+def _folders_above(path: str) -> list[str]:
+    return [str(folder) for folder in PurePath(path).parents]
 
 
 def _nested(one: str, other: str) -> bool:
